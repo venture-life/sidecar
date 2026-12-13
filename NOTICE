@@ -1,0 +1,40 @@
+sidecar
+Copyright (c) 2026 venture-life
+
+sidecar is licensed under the MIT License. See LICENSE.
+
+This product includes or derives from the following third-party material.
+The project is independent and is not affiliated with or endorsed by
+SatoshiLabs, Trezor, Tevador, or the Monero project.
+
+Polyseed
+========
+
+Copyright (c) 2020-2026 tevador <tevador@gmail.com>
+
+This product includes a Rust implementation of Polyseed and Polyseed test
+vectors from https://github.com/tevador/polyseed, licensed under the Apache
+License, Version 2.0. See licenses/Polyseed-Apache-2.0.txt and
+src/wordlist/polyseed/NOTICE.
+
+The Polyseed mnemonic wordlists are derived from the BIP-39 wordlists:
+https://github.com/bitcoin/bips/blob/master/bip-0039-wordlists.md
+
+BIP-39 is licensed under the MIT License. See licenses/BIP39-MIT.txt.
+
+SLIP-39
+=======
+
+SLIP-0039, Shamir's Secret-Sharing for Mnemonic Codes, is by SatoshiLabs:
+https://github.com/satoshilabs/slips/blob/master/slip-0039.md
+
+The bundled SLIP-39 wordlist and official test vectors originate from
+https://github.com/trezor/python-shamir-mnemonic, licensed under the MIT
+License, Copyright 2019 SatoshiLabs. See licenses/SLIP39-MIT.txt.
+
+Rust dependencies
+=================
+
+License and copyright notices for Rust package dependencies are collected in
+THIRD_PARTY_LICENSES.html. Dependency license metadata is also recorded in
+Cargo.lock and in each upstream package.

@@ -1,0 +1,117 @@
+# sidecar
+
+`sidecar` provides two standalone paper-backup CLI primitives designed to sit alongside wallets and other secret-management tools:
+
+```text
+sidecar slip39 split|combine
+sidecar polyseed encode|decode
+```
+
+It implements SLIP-39 and Polyseed directly in Rust and includes compatibility and differential reference tests.
+
+## Build
+
+```sh
+cargo build --release
+./target/release/sidecar --help
+```
+
+## SLIP-39
+
+Split an existing secret into shares. Text input accepts hex, base64/base64url, or a typed key value (`totp`, `hmac`, `ed25519`, `blake2b`, or `poly`, including `+noexport` and optional `NAME=`):
+
+```sh
+sidecar slip39 split
+sidecar slip39 split --split 2/3
+sidecar slip39 split --split 2:2/3,1/2,2/5 --passphrase --extendable
+sidecar slip39 split --in seed.bin --raw
+```
+
+Combine shares until the encoded threshold is met:
+
+```sh
+sidecar slip39 combine
+sidecar slip39 combine --passphrase --check a1b2
+sidecar slip39 combine --b64
+sidecar slip39 combine --binary -o seed.bin
+```
+
+SLIP-39 secrets must have an even length from 16 through 128 bytes. Typed Polyseed input is serialized as the official 32-byte `polyseed_store` representation so its birthday and features survive splitting.
+
+## Polyseed
+
+Encode bare entropy, typed `poly` records, official `polyseed_store` data, or an unencrypted Monero phrase:
+
+```sh
+sidecar polyseed encode
+sidecar polyseed encode --random --passphrase
+sidecar polyseed encode --dice --birthday 2026-02
+sidecar polyseed encode --in secret.bin --raw --birthday index:213 --features 0
+sidecar polyseed encode --coin aeon --language french
+```
+
+Dice derivation uses a versioned, binary domain tag:
+
+```text
+SHA-256("sidecar-polyseed-dice-v1\0\xff\xff" || canonical_roll_digits)
+```
+
+The first 19 digest bytes are used, with the top two bits of byte 18 cleared.
+
+Decode a 16-word phrase:
+
+```sh
+sidecar polyseed decode
+sidecar polyseed decode --passphrase --check a1b2
+sidecar polyseed decode --format key
+sidecar polyseed decode --format spendkey
+sidecar polyseed decode --format viewkey
+sidecar polyseed decode --format address --index 0,1
+sidecar polyseed decode --format storage
+sidecar polyseed decode --format binary -o secret.bin
+```
+
+All ten Polyseed languages and named/numeric coin flags are supported. Output formats are `poly`, `key`, `spendkey`, `viewkey`, `address`, `storage`, `storage-binary`, `hex`, `b64`, and `binary`.
+
+## Secret handling
+
+The CLI includes memory- and terminal-hygiene measures:
+
+- secrets are prompted with echo disabled and are never accepted as argv values;
+- secret buffers are pre-sized where required and zeroized on drop;
+- piped input avoids `stdin`'s read-ahead buffer, and stdout uses direct unbuffered writes;
+- signals restore the terminal and unwind before being re-raised;
+- core dumps and same-user ptrace access are disabled on Linux;
+- output files are created exclusively with mode `0600`;
+- raw binary output to a terminal is refused;
+- cryptographic operations scrub dead stack frames.
+
+The current process/terminal hardening is Linux/Unix-oriented.
+
+## Security
+
+Development was heavily guided/performed by large language models. Sidecar has not undergone an independent security audit. Its zeroization and stack scrubbing are best-effort measures, not a guarantee against every operating-system, allocator, hardware, or local-attacker scenario. Secret buffers are not page-locked with `mlock` and may be written to swap; use encrypted swap or no swap where appropriate.
+
+Polyseed passphrase encryption uses a fixed salt and provides no authentication. A wrong passphrase can produce another syntactically valid secret, so record the displayed check value and use `--check` when recovering. Dice-derived secrets depend on genuinely fair, unpredictable rolls; hashing does not repair biased dice. Piped secrets may also be exposed by the sending process, shell logs, or process supervision.
+
+Issues can be filed directly in Sidecar's GitHub issue tracker. Vulnerabilities in the SLIP-39 or Polyseed algorithms or reference implementations should also be reported to the relevant upstream project.
+
+## Tests
+
+```sh
+cargo test --release
+```
+
+The suite includes the 45 official SLIP-39 vectors, Polyseed unit/reference vectors, and CLI roundtrips. Differential C-reference tests skip cleanly when their adjacent source checkouts or a C compiler are unavailable.
+
+## Credits
+
+SLIP-0039 is by SatoshiLabs. The bundled wordlist and official test vectors come from `trezor/python-shamir-mnemonic` (MIT, Copyright 2019 SatoshiLabs).
+
+Polyseed is by Tevador (Apache 2.0), with BIP-39-derived wordlists (MIT). See `NOTICE` and `src/wordlist/polyseed/NOTICE`.
+
+## License
+
+Sidecar is available under the MIT License. See `LICENSE`.
+
+Third-party attributions are in `NOTICE`, `licenses/` and `THIRD_PARTY_LICENSES.html`. Sidecar is independent and is not affiliated with or endorsed by SatoshiLabs, Trezor, Tevador, or the Monero project.

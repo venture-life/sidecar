@@ -1,0 +1,41 @@
+[package]
+name = "sidecar"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone SLIP-39 and Polyseed secret/mnemonic tool"
+license = "MIT"
+readme = "README.md"
+keywords = ["slip39", "polyseed", "monero", "mnemonic", "backup"]
+categories = ["cryptography", "command-line-utilities"]
+
+[dependencies]
+clap = { version = "4", features = ["derive", "wrap_help"] }
+curve25519-dalek = { version = "4", default-features = false, features = ["alloc", "zeroize", "precomputed-tables"] }
+hmac = { version = "0.13", features = ["zeroize"] }
+libc = "0.2"
+rand = { version = "0.10", default-features = false, features = ["std", "sys_rng"] }
+rand_core = "0.10"
+rand_chacha = "0.10"
+sha2 = { version = "0.11", features = ["zeroize"] }
+thiserror = "2"
+unicode-normalization = "0.1"
+zeroize = { version = "1", features = ["zeroize_derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[[bin]]
+name = "sidecar"
+path = "src/main.rs"
+
+[profile.release]
+# Secrets-handling binary: unwind, never abort — abort skips Drop, so
+# no Zeroizing cleanup would run on a panic.
+panic = "unwind"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug = false
+overflow-checks = true
+debug-assertions = false

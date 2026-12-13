@@ -1,0 +1,87 @@
+{
+  "description": "Test vectors for Polyseed key generation and passphrase encryption. All byte strings are hexadecimal. Passphrases are normalized to NFKD before PBKDF2.",
+  "pbkdf2": {
+    "algorithm": "HMAC-SHA256",
+    "iterations": 10000,
+    "output_bytes": 32
+  },
+  "keygen": [
+    {
+      "name": "test_keygen1",
+      "coin": 0,
+      "birthday": 1,
+      "features": 0,
+      "secret_hex": "dd76e7359a0ded37cd0ff0f3c829a5ae016733",
+      "key_hex": "21268a76048a3b25a4a9ac179d86b12fab5800b8d858da9facf4b0a778dc2840",
+      "mnemonic_english": "raven tail swear infant grief assist regular lamp duck valid someone little harsh puppy airport language"
+    },
+    {
+      "name": "test_keygen2",
+      "coin": 0,
+      "birthday": 563,
+      "features": 0,
+      "secret_hex": "5a2b02df7db21fcbe6ec6df137d54c7b20fd2b",
+      "key_hex": "35797a77a65f86ed1b78ddca70842b4cc9f6b11b3efadedb72a0d44a522b9a4f",
+      "mnemonic_english": "enemy foam project column tent rare left salad roast horse shaft latin fantasy kitchen loop sustain"
+    },
+    {
+      "name": "test_keygen3",
+      "coin": 1,
+      "birthday": 1015,
+      "features": 1,
+      "secret_hex": "67b936dfa4da6ae8d3b3cdb3b937f4027b0e3b",
+      "key_hex": "c592f2b5998f37f22ac7abc3473b3a9aadb2ff57b67fee8d555ab6123e8741ac",
+      "mnemonic_english": "present guilt tooth horse trouble surprise produce minor undo soap solve nature wonder act umbrella upon"
+    }
+  ],
+  "encryption": [
+    {
+      "name": "test_encrypt1",
+      "passphrase": "password",
+      "coin": 0,
+      "birthday": 1,
+      "features_before": 0,
+      "features_after": 16,
+      "secret_hex": "dd76e7359a0ded37cd0ff0f3c829a5ae016733",
+      "encrypted_secret_hex": "551190ebb969f3166df2d5deff8075c52ce00e",
+      "mnemonic_english": "raven tail swear infant grief assist regular lamp duck valid someone little harsh puppy airport language",
+      "encrypted_mnemonic_english": "soup festival edge attend unusual hawk slush grocery lady still knock way bubble shallow receive admit"
+    },
+    {
+      "name": "test_encrypt2",
+      "passphrase": "password",
+      "coin": 0,
+      "birthday": 563,
+      "features_before": 0,
+      "features_after": 16,
+      "secret_hex": "5a2b02df7db21fcbe6ec6df137d54c7b20fd2b",
+      "encrypted_secret_hex": "d24c75015ed601ea461148dc007c9c100d7a16",
+      "mnemonic_english": "enemy foam project column tent rare left salad roast horse shaft latin fantasy kitchen loop sustain",
+      "encrypted_mnemonic_english": "crucial sponsor crack exotic fiscal stock amateur picture lounge emotion ice among check avoid curious pizza"
+    },
+    {
+      "name": "test_encrypt2_2",
+      "passphrase": "påssword",
+      "coin": 0,
+      "birthday": 563,
+      "features_before": 0,
+      "features_after": 16,
+      "secret_hex": "5a2b02df7db21fcbe6ec6df137d54c7b20fd2b",
+      "encrypted_secret_hex": "e84fba135a4361c722550632febb1db8685b26",
+      "mnemonic_english": "enemy foam project column tent rare left salad roast horse shaft latin fantasy kitchen loop sustain",
+      "encrypted_mnemonic_english": "spread trick disagree patient story drive mango improve next alcohol slogan two shrug reunion pause rifle"
+    },
+    {
+      "name": "test_encrypt3",
+      "passphrase": "password",
+      "coin": 1,
+      "birthday": 1015,
+      "features_before": 1,
+      "features_after": 17,
+      "secret_hex": "67b936dfa4da6ae8d3b3cdb3b937f4027b0e3b",
+      "encrypted_secret_hex": "efde410187be74c9734ee89e8e9e2469568906",
+      "mnemonic_english": "present guilt tooth horse trouble surprise produce minor undo soap solve nature wonder act umbrella upon",
+      "encrypted_mnemonic_english": "stuff used jungle avoid gift salmon spring now squirrel trim kick try math harvest focus museum"
+    }
+  ]
+}

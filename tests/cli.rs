@@ -1,0 +1,811 @@
+//! Standalone CLI contract tests. Secrets use the non-TTY piped-input path.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+fn run(args: &[&str], stdin: &str) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sidecar"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = c.stdin.take().unwrap().write_all(stdin.as_bytes());
+    c.wait_with_output().unwrap()
+}
+
+fn code(o: &Output) -> i32 {
+    o.status.code().unwrap()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+struct Tmp(PathBuf);
+impl Tmp {
+    fn new(tag: &str) -> Self {
+        let d = std::env::temp_dir().join(format!("sidecar-cli-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Tmp(d)
+    }
+    fn p(&self, name: &str) -> String {
+        self.0.join(name).to_str().unwrap().to_owned()
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Standalone `sidecar slip39 split|combine` sidecar:
+///   - 1/1 default (33 words for 32 B, 59 words for 64 B) + T/N splits;
+///   - accepts hex, base64(url), typed keys (`sidecar read` output), `--in`, and `--raw`;
+///   - `combine` outputs hex (default), `--b64`, or `--binary`, and accepts
+///     4-letter prefixes as well as `share I/N: ` labels directly;
+///   - check XXXX matches `key list` / `key import`;
+///   - odd / <16 B / >128 B secrets and 1/N (N>1) refused cleanly.
+#[test]
+fn slip39_sidecar() {
+    let t = Tmp::new("slip39");
+
+    // 1. 32-byte Ed25519 seed (RFC 8032 test 1): 1/1 default -> 33 words -> hex / b64 / binary
+    let seed_hex = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+    let seed_b64u = "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A";
+    let o = run(&["slip39", "split"], &format!("{seed_hex}\n"));
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert!(
+        stderr(&o)
+            .contains("encoded 32 bytes (256 bits) as 1/1 SLIP-39 share (33 words), check 644d"),
+        "{}",
+        stderr(&o)
+    );
+    let share1 = String::from_utf8(o.stdout).unwrap();
+    assert!(!share1.starts_with("share "), "{share1}");
+    assert_eq!(share1.split_whitespace().count(), 33, "{share1}");
+
+    // Recover with 4-letter uppercase prefixes -> exact hex, b64url, and binary
+    let short1: String = share1
+        .split_whitespace()
+        .map(|w| w[..4.min(w.len())].to_uppercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let rec = run(&["slip39", "combine"], &format!("{short1}\n"));
+    assert_eq!(code(&rec), 0, "{}", stderr(&rec));
+    assert_eq!(rec.stdout, seed_hex.as_bytes());
+    assert!(
+        stderr(&rec).contains("recovered 32 bytes (256 bits), check 644d"),
+        "{}",
+        stderr(&rec)
+    );
+
+    let rec_b64 = run(&["slip39", "combine", "--b64"], &share1);
+    assert_eq!(code(&rec_b64), 0, "{}", stderr(&rec_b64));
+    assert_eq!(rec_b64.stdout, seed_b64u.as_bytes());
+
+    let bin_file = t.p("seed.bin");
+    let rec_bin = run(&["slip39", "combine", "--binary", "-o", &bin_file], &share1);
+    assert_eq!(code(&rec_bin), 0, "{}", stderr(&rec_bin));
+    assert_eq!(std::fs::read(&bin_file).unwrap().len(), 32);
+
+    // 2. `--raw --in FILE` (64-byte secret -> 59 words, 2/3 split) & labeled lines piped directly back
+    let raw64: Vec<u8> = (0u8..64).collect();
+    let raw64_hex: String = raw64.iter().map(|b| format!("{b:02x}")).collect();
+    let raw_in = t.p("raw64.bin");
+    std::fs::write(&raw_in, &raw64).unwrap();
+    let o = run(
+        &[
+            "slip39", "split", "--split", "2/3", "--in", &raw_in, "--raw",
+        ],
+        "",
+    );
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("split 64 bytes (512 bits) into 2/3 SLIP-39 shares (59 words each)"),
+        "{}",
+        stderr(&o)
+    );
+    let lines: Vec<String> = String::from_utf8(o.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].starts_with("share 1/3: "));
+    // Feed the labeled lines straight into `combine` (no sed needed!)
+    let c = run(
+        &["slip39", "combine"],
+        &format!("{}\n{}\n", lines[2], lines[0]),
+    );
+    assert_eq!(code(&c), 0, "{}", stderr(&c));
+    assert_eq!(c.stdout, raw64_hex.as_bytes());
+
+    // 3. Typed key input (`ed25519:...`, as output by `sidecar read`)
+    let typed = format!("ed25519:{seed_b64u}\n");
+    let o = run(&["slip39", "split"], &typed);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(
+        run(&["slip39", "combine"], &String::from_utf8_lossy(&o.stdout)).stdout,
+        seed_hex.as_bytes()
+    );
+
+    // 4. Single-word typo pinpoints the mistyped word number!
+    let mut words: Vec<&str> = share1.split_whitespace().collect();
+    words[6] = if words[6] == "academic" {
+        "acid"
+    } else {
+        "academic"
+    };
+    let bad = run(&["slip39", "combine"], &format!("{}\n", words.join(" ")));
+    assert_eq!(code(&bad), 1);
+    assert!(
+        stderr(&bad).contains("word 7 looks mistyped"),
+        "{}",
+        stderr(&bad)
+    );
+
+    // 5. Refusals: 1/N (N>1), odd byte lengths, < 16 bytes, > 128 bytes, existing -o
+    assert_eq!(code(&run(&["slip39", "split", "--split", "1/3"], "")), 2);
+    assert_eq!(
+        code(&run(&["slip39", "combine", "--b64", "--binary"], "")),
+        2
+    );
+    for bad_len in [14usize, 15, 17, 31, 33, 130] {
+        let h = "ab".repeat(bad_len);
+        let o = run(&["slip39", "split"], &format!("{h}\n"));
+        assert_eq!(code(&o), 1, "len {bad_len}");
+        assert!(
+            stderr(&o).contains("even length"),
+            "len {bad_len}: {}",
+            stderr(&o)
+        );
+    }
+    assert_eq!(
+        code(&run(&["slip39", "combine", "-o", &bin_file], &share1)),
+        1
+    );
+}
+
+/// Standalone Polyseed CLI: all input/output forms, metadata, languages, and checks.
+#[test]
+fn polyseed_sidecar() {
+    let t = Tmp::new("polyseed");
+    let raw: Vec<u8> = (0u8..19).collect();
+    let raw_hex = "000102030405060708090a0b0c0d0e0f101112";
+    let raw_file = t.p("poly.bin");
+    std::fs::write(&raw_file, &raw).unwrap();
+    let e = run(
+        &[
+            "polyseed",
+            "encode",
+            "--in",
+            &raw_file,
+            "--raw",
+            "--birthday",
+            "index:213",
+            "--features",
+            "5",
+            "--passphrase",
+        ],
+        "Café\nCafé\n",
+    );
+    assert_eq!(code(&e), 0, "{}", stderr(&e));
+    let phrase = String::from_utf8(e.stdout.clone()).unwrap();
+    assert_eq!(phrase.split_whitespace().count(), 16);
+    assert!(stderr(&e).contains("birthday 213"));
+    assert!(
+        stderr(&e).contains("features 5, encrypted true, check"),
+        "{}",
+        stderr(&e)
+    );
+    let d = run(
+        &["polyseed", "decode", "--passphrase"],
+        &format!("{phrase}Cafe\u{301}\n"),
+    );
+    assert_eq!(code(&d), 0, "{}", stderr(&d));
+    let typed = String::from_utf8(d.stdout).unwrap().trim().to_owned();
+    assert!(typed.starts_with("poly:213:5:"), "{typed}");
+    let h = run(
+        &["polyseed", "decode", "--passphrase", "--format", "hex"],
+        &format!("{phrase}Cafe\u{301}\n"),
+    );
+    assert_eq!(h.stdout, format!("{raw_hex}\n").as_bytes());
+    let k = run(
+        &["polyseed", "decode", "--passphrase", "--format", "key"],
+        &format!("{phrase}Cafe\u{301}\n"),
+    );
+    assert_eq!(code(&k), 0, "{}", stderr(&k));
+    let want_key: String = sidecar::polyseed::Polyseed::new(&raw, 213, 5)
+        .unwrap()
+        .keygen(sidecar::polyseed::Coin::MONERO)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(k.stdout, format!("{want_key}\n").as_bytes());
+    let b64 = run(
+        &["polyseed", "decode", "--passphrase", "--format", "b64"],
+        &format!("{phrase}Cafe\u{301}\n"),
+    );
+    let want_b64 = String::from_utf8(sidecar::keys::base64url_encode(&raw).to_vec()).unwrap();
+    assert_eq!(b64.stdout, format!("{want_b64}\n").as_bytes());
+    let want_storage = sidecar::polyseed::Polyseed::new(&raw, 213, 5)
+        .unwrap()
+        .to_storage();
+    let storage = run(
+        &["polyseed", "decode", "--passphrase", "--format", "storage"],
+        &format!("{phrase}Café\n"),
+    );
+    assert_eq!(code(&storage), 0, "{}", stderr(&storage));
+    let want_storage_b64 =
+        String::from_utf8(sidecar::keys::base64url_encode(&want_storage[..]).to_vec()).unwrap();
+    assert_eq!(storage.stdout, format!("{want_storage_b64}\n").as_bytes());
+    let storage_file = t.p("decoded.store");
+    let storage_binary = run(
+        &[
+            "polyseed",
+            "decode",
+            "--passphrase",
+            "--format",
+            "storage-binary",
+            "-o",
+            &storage_file,
+        ],
+        &format!("{phrase}Café\n"),
+    );
+    assert_eq!(code(&storage_binary), 0, "{}", stderr(&storage_binary));
+    assert_eq!(std::fs::read(&storage_file).unwrap(), &want_storage[..]);
+    let binary_file = t.p("decoded.bin");
+    let binary = run(
+        &[
+            "polyseed",
+            "decode",
+            "--passphrase",
+            "--format",
+            "binary",
+            "-o",
+            &binary_file,
+        ],
+        &format!("{phrase}Cafe\u{301}\n"),
+    );
+    assert_eq!(code(&binary), 0, "{}", stderr(&binary));
+    assert_eq!(std::fs::read(&binary_file).unwrap(), raw);
+    let wrong = run(
+        &["polyseed", "decode", "--passphrase"],
+        &format!("{phrase}wrong\n"),
+    );
+    assert_eq!(code(&wrong), 0); // Polyseed has no authentication; check XXXX differs
+    assert_ne!(wrong.stdout, format!("{typed}\n").as_bytes());
+    let poly_chk = sidecar::keys::check_bytes(&raw);
+    let chk_ok = run(
+        &[
+            "polyseed",
+            "decode",
+            "--passphrase",
+            "--check",
+            &poly_chk.to_uppercase(),
+        ],
+        &format!("{phrase}Cafe\u{301}\n"),
+    );
+    assert_eq!(code(&chk_ok), 0, "{}", stderr(&chk_ok));
+    assert_eq!(chk_ok.stdout, format!("{typed}\n").as_bytes());
+    let chk_bad_out = t.p("bad-chk-poly.txt");
+    let chk_bad = run(
+        &[
+            "polyseed",
+            "decode",
+            "--passphrase",
+            "--check",
+            &poly_chk,
+            "-o",
+            &chk_bad_out,
+        ],
+        &format!("{phrase}wrong\n"),
+    );
+    assert_eq!(code(&chk_bad), 1);
+    assert!(chk_bad.stdout.is_empty() && !std::path::Path::new(&chk_bad_out).exists());
+    assert!(
+        stderr(&chk_bad).contains("check mismatch"),
+        "{}",
+        stderr(&chk_bad)
+    );
+    assert_eq!(
+        code(&run(&["polyseed", "decode", "--check", "zzzz"], "")),
+        2
+    );
+    // Language short codes & native names (`--language zh_s`, `--language español`, `--language ja`):
+    let zh = run(
+        &["polyseed", "encode", "--language", "zh_s"],
+        &format!("{typed}\n"),
+    );
+    assert_eq!(code(&zh), 0, "{}", stderr(&zh));
+    let zh_dec = run(
+        &["polyseed", "decode", "--language", "中文(简体)"],
+        &String::from_utf8(zh.stdout).unwrap(),
+    );
+    assert_eq!(code(&zh_dec), 0, "{}", stderr(&zh_dec));
+    assert_eq!(zh_dec.stdout, format!("{typed}\n").as_bytes());
+    // Ephemeral `--random` generation (no stdin, supports `--passphrase`, conflicts with `--in` / `--raw`):
+    let rnd = run(
+        &[
+            "polyseed",
+            "encode",
+            "--random",
+            "--birthday",
+            "2026-02",
+            "--features",
+            "3",
+            "--passphrase",
+        ],
+        "ephem\nephem\n",
+    );
+    assert_eq!(code(&rnd), 0, "{}", stderr(&rnd));
+    assert!(stderr(&rnd).contains("generated Polyseed, coin monero, language English, birthday 51 (2026-02), features 3, encrypted true"), "{}", stderr(&rnd));
+    let rnd_phrase = String::from_utf8(rnd.stdout).unwrap();
+    let rnd_dec = run(
+        &["polyseed", "decode", "--passphrase"],
+        &format!("{rnd_phrase}ephem\n"),
+    );
+    assert_eq!(code(&rnd_dec), 0, "{}", stderr(&rnd_dec));
+    assert!(String::from_utf8_lossy(&rnd_dec.stdout).starts_with("poly:51:3:"));
+    assert_eq!(
+        code(&run(&["polyseed", "encode", "--random", "--raw"], "")),
+        2
+    );
+    assert_eq!(
+        code(&run(
+            &["polyseed", "encode", "--random", "--in", &raw_file],
+            ""
+        )),
+        2
+    );
+
+    // Dice: SHA-256(domain || canonical digits), first 19 bytes, canonicalized; 60 is only the minimum.
+    let dice_rolls = "11111 ".repeat(12);
+    let dice = run(
+        &[
+            "polyseed",
+            "encode",
+            "--dice",
+            "--birthday",
+            "index:213",
+            "--features",
+            "5",
+        ],
+        &dice_rolls,
+    );
+    assert_eq!(code(&dice), 0, "{}", stderr(&dice));
+    let dice_secret = [
+        0x02, 0xa9, 0x4d, 0xed, 0xaa, 0x2a, 0xcc, 0xa5, 0xd0, 0xbf, 0xdb, 0x92, 0x21, 0x34, 0xc3,
+        0xd0, 0xf7, 0x51, 0x20,
+    ];
+    let dice_want = sidecar::polyseed::Polyseed::new(&dice_secret, 213, 5)
+        .unwrap()
+        .encode(
+            sidecar::polyseed::Coin::MONERO,
+            sidecar::polyseed::Language::ENGLISH,
+            None,
+        );
+    assert_eq!(dice.stdout, format!("{}\n", &*dice_want).as_bytes());
+    assert!(
+        stderr(&dice).contains("generated Polyseed"),
+        "{}",
+        stderr(&dice)
+    );
+    let compact = run(
+        &[
+            "polyseed",
+            "encode",
+            "--dice",
+            "--birthday",
+            "index:213",
+            "--features",
+            "5",
+        ],
+        &"1".repeat(60),
+    );
+    assert_eq!(compact.stdout, dice.stdout);
+    assert_eq!(
+        code(&run(&["polyseed", "encode", "--dice"], &"1".repeat(61))),
+        0
+    );
+    let short_dice = run(&["polyseed", "encode", "--dice"], &"1".repeat(59));
+    assert_eq!(code(&short_dice), 1);
+    assert!(
+        stderr(&short_dice).contains("at least 60"),
+        "{}",
+        stderr(&short_dice)
+    );
+    assert_eq!(
+        code(&run(
+            &["polyseed", "encode", "--dice"],
+            &format!("{}0", "1".repeat(60))
+        )),
+        1
+    );
+    assert_eq!(
+        code(&run(&["polyseed", "encode", "--dice", "--random"], "")),
+        2
+    );
+    assert_eq!(
+        code(&run(&["polyseed", "encode", "--dice", "--raw"], "")),
+        2
+    );
+    assert_eq!(
+        code(&run(
+            &["polyseed", "encode", "--dice", "--in", &raw_file],
+            ""
+        )),
+        2
+    );
+    assert_eq!(code(&run(&["polyseed", "decode"], &phrase)), 2);
+    assert_eq!(
+        code(&run(
+            &["polyseed", "decode", "--coin", "aeon"],
+            &format!("{phrase}poly-pass\n")
+        )),
+        1
+    );
+
+    let derived_typed = typed.clone();
+    let e2 = run(&["polyseed", "encode"], &derived_typed);
+    assert_eq!(code(&e2), 0, "{}", stderr(&e2));
+    let plain_phrase = String::from_utf8(e2.stdout).unwrap();
+    let d2 = run(&["polyseed", "decode"], &plain_phrase);
+    assert_eq!(d2.stdout, format!("{derived_typed}\n").as_bytes());
+    assert_eq!(
+        code(&run(
+            &["polyseed", "decode", "--passphrase"],
+            &format!("{plain_phrase}x\n")
+        )),
+        2
+    );
+
+    let mut bad = raw.clone();
+    bad[18] = 0x42;
+    let bad_file = t.p("bad-poly.bin");
+    std::fs::write(&bad_file, bad).unwrap();
+    let masked = run(&["polyseed", "encode", "--in", &bad_file, "--raw"], "");
+    assert_eq!(code(&masked), 0, "{}", stderr(&masked));
+    assert!(
+        stderr(&masked).contains("cleared the top two bits of byte 18"),
+        "{}",
+        stderr(&masked)
+    );
+    let masked_hex = run(
+        &["polyseed", "decode", "--format", "hex"],
+        &String::from_utf8(masked.stdout).unwrap(),
+    );
+    assert_eq!(
+        masked_hex.stdout,
+        b"000102030405060708090a0b0c0d0e0f101102\n"
+    );
+    let huge_text = t.p("huge-poly.txt");
+    std::fs::write(&huge_text, format!("{raw_hex}{}", " ".repeat(4100))).unwrap();
+    let huge_res = run(&["polyseed", "encode", "--in", &huge_text], "");
+    assert_eq!(code(&huge_res), 1);
+    assert!(
+        stderr(&huge_res).contains("too large"),
+        "{}",
+        stderr(&huge_res)
+    );
+    let long_raw = t.p("long-poly.bin");
+    std::fs::write(&long_raw, [0u8; 33]).unwrap();
+    let long_res = run(&["polyseed", "encode", "--in", &long_raw, "--raw"], "");
+    assert_eq!(code(&long_res), 1);
+    assert!(
+        stderr(&long_res).contains("exceeds 32 bytes"),
+        "{}",
+        stderr(&long_res)
+    );
+    let wrong_len_raw = t.p("wrong-len-poly.bin");
+    std::fs::write(&wrong_len_raw, [0u8; 20]).unwrap();
+    assert_eq!(
+        code(&run(
+            &["polyseed", "encode", "--in", &wrong_len_raw, "--raw"],
+            ""
+        )),
+        1
+    );
+    let wrong_len_text = run(&["polyseed", "encode"], &"00".repeat(64));
+    assert_eq!(code(&wrong_len_text), 1);
+    assert!(stderr(&wrong_len_text).contains("got 64 bytes\nText input can also be a typed poly record or an unencrypted 16-word Monero phrase (with --passphrase, --coin or --language)"), "{}", stderr(&wrong_len_text));
+    let bad_text = run(&["polyseed", "encode"], "not-hex-or-base64!");
+    assert_eq!(code(&bad_text), 1);
+    assert!(
+        stderr(&bad_text).contains("neither hex nor base64\nText input can also be a typed poly record or an unencrypted 16-word Monero phrase (with --passphrase, --coin or --language)"),
+        "{}",
+        stderr(&bad_text)
+    );
+
+    // SLIP-39 roundtrip of a `poly` key via Polyseed's official 32-byte `polyseed_store` format:
+    let s39 = run(
+        &["slip39", "split", "--split", "2/3"],
+        &format!("{typed}\n"),
+    );
+    assert_eq!(code(&s39), 0, "{}", stderr(&s39));
+    assert!(
+        stderr(&s39).contains("32 bytes (256 bits) into 2/3 SLIP-39 shares (33 words each)"),
+        "{}",
+        stderr(&s39)
+    );
+    let two_shares: String = String::from_utf8(s39.stdout)
+        .unwrap()
+        .lines()
+        .take(2)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let combined_hex = String::from_utf8(run(&["slip39", "combine"], &two_shares).stdout).unwrap();
+    assert_eq!(combined_hex.len(), 64);
+    // `polyseed encode` restores the exact phrase (secret + birthday 213 + features 5) from the 32-byte storage hex:
+    let e_from_s39 = run(
+        &["polyseed", "encode", "--passphrase"],
+        &format!("{combined_hex}\nCafé\nCafé\n"),
+    );
+    assert_eq!(code(&e_from_s39), 0, "{}", stderr(&e_from_s39));
+    assert_eq!(e_from_s39.stdout, phrase.as_bytes());
+    // Refuses metadata override on 32-byte storage input:
+    assert_eq!(
+        code(&run(
+            &["polyseed", "encode", "--birthday", "now"],
+            &format!("{combined_hex}\n")
+        )),
+        2
+    );
+    // Leading zeros rejected on CLI `--birthday index:` / `--features`:
+    assert_eq!(
+        code(&run(
+            &["polyseed", "encode", "--birthday", "index:0213"],
+            ""
+        )),
+        1
+    );
+    assert_eq!(
+        code(&run(&["polyseed", "encode", "--features", "05"], "")),
+        2
+    );
+    // Overlong NFKD passphrase (>= 576 bytes) rejected:
+    let long_pp = "a".repeat(576);
+    let overlong_pp = run(
+        &[
+            "polyseed",
+            "encode",
+            "--in",
+            &raw_file,
+            "--raw",
+            "--passphrase",
+        ],
+        &format!("{long_pp}\n{long_pp}\n"),
+    );
+    assert_eq!(code(&overlong_pp), 1);
+    assert!(
+        stderr(&overlong_pp).contains("exceeds 575 UTF-8 bytes"),
+        "{}",
+        stderr(&overlong_pp)
+    );
+    let jp_phrase = String::from_utf8(
+        run(
+            &["polyseed", "encode", "--language", "jp"],
+            &format!("{typed}\n"),
+        )
+        .stdout,
+    )
+    .unwrap();
+    // `polyseed encode` also accepts an unencrypted Monero phrase directly (e.g. to encrypt or switch coin/language):
+    let reenc = run(
+        &["polyseed", "encode", "--coin", "aeon", "--passphrase"],
+        &format!("{jp_phrase}Cafe\u{301}\nCafe\u{301}\n"),
+    );
+    assert_eq!(code(&reenc), 0, "{}", stderr(&reenc));
+    let reenc_dec = run(
+        &["polyseed", "decode", "--coin", "aeon", "--passphrase"],
+        &format!("{}Café\n", String::from_utf8(reenc.stdout).unwrap()),
+    );
+    assert_eq!(code(&reenc_dec), 0, "{}", stderr(&reenc_dec));
+    assert_eq!(reenc_dec.stdout, format!("{typed}\n").as_bytes());
+    // Translating Japanese -> default English works, while a no-op English Monero -> English Monero re-encode is refused:
+    let jp_to_en = run(&["polyseed", "encode"], &jp_phrase);
+    assert_eq!(code(&jp_to_en), 0, "{}", stderr(&jp_to_en));
+    let noop = run(&["polyseed", "encode"], &plain_phrase);
+    assert_eq!(code(&noop), 2);
+    assert!(
+        stderr(&noop).contains("already an unencrypted English Monero phrase"),
+        "{}",
+        stderr(&noop)
+    );
+    assert!(!stderr(&noop).contains("try again"), "{}", stderr(&noop));
+    assert_eq!(
+        code(&run(
+            &["polyseed", "encode", "--birthday", "now"],
+            &plain_phrase
+        )),
+        2
+    );
+    let encrypted_input = run(&["polyseed", "encode"], &phrase);
+    assert_eq!(code(&encrypted_input), 2);
+    assert!(
+        stderr(&encrypted_input)
+            .contains("decrypt first with `sidecar polyseed decode --passphrase`"),
+        "{}",
+        stderr(&encrypted_input)
+    );
+    assert!(
+        !stderr(&encrypted_input).contains("try again"),
+        "{}",
+        stderr(&encrypted_input)
+    );
+
+    let help = run(&["polyseed", "encode", "--help"], "");
+    assert_eq!(code(&help), 0, "{}", stderr(&help));
+    let help_text = String::from_utf8(help.stdout).unwrap();
+    for expected in [
+        "typed poly:BIRTHDAY:FEATURES:SECRET",
+        "unencrypted 16-word Monero phrase",
+        "32-byte polyseed_store",
+        "bare 19-byte secret",
+        "--random generates a fresh secret",
+        "--dice hashes 60 or more six-sided-dice rolls",
+    ] {
+        assert!(
+            help_text.contains(expected),
+            "missing {expected:?} in:\n{help_text}"
+        );
+    }
+
+    // `--format spendkey` (key mod l), `--format viewkey`, `--format address [--index X,Y]`,
+    // and `sidecar pubkey BLOB KEY [--index X,Y]` (even on +noexport `N`):
+    let feather_phrase = "usage future win what siege time horse old visit speed toy cable topple vague convince exclude\n";
+    let spend = run(
+        &["polyseed", "decode", "--format", "spendkey"],
+        feather_phrase,
+    );
+    assert_eq!(code(&spend), 0, "{}", stderr(&spend));
+    assert_eq!(
+        spend.stdout,
+        b"5d751cf7da2dea70b98df04d89b0a595042953aa8c6f27a56320803858ef8302\n"
+    );
+    assert_eq!(
+        code(&run(
+            &["polyseed", "decode", "--format", "scalar"],
+            feather_phrase
+        )),
+        2
+    );
+    let view = run(
+        &["polyseed", "decode", "--format", "viewkey"],
+        feather_phrase,
+    );
+    assert_eq!(code(&view), 0, "{}", stderr(&view));
+    assert_eq!(
+        view.stdout,
+        b"4d69bf0a1bd08f0c5fabcc24bc0a2e9684cd4cea185a9cc2eb0d80031e45c008\n"
+    );
+    let addr00 = run(
+        &["polyseed", "decode", "--format", "address"],
+        &plain_phrase,
+    );
+    assert_eq!(code(&addr00), 0, "{}", stderr(&addr00));
+    assert!(addr00.stdout.starts_with(b"4") && addr00.stdout.len() == 96);
+    let addr01 = run(
+        &[
+            "polyseed", "decode", "--format", "address", "--index", "0,1",
+        ],
+        &plain_phrase,
+    );
+    assert_eq!(code(&addr01), 0, "{}", stderr(&addr01));
+    assert!(addr01.stdout.starts_with(b"8") && addr01.stdout.len() == 96);
+    assert_eq!(
+        code(&run(
+            &["polyseed", "decode", "--index", "0,1"],
+            &plain_phrase
+        )),
+        2
+    );
+    assert_eq!(
+        code(&run(
+            &["polyseed", "decode", "--coin", "aeon", "--format", "address"],
+            &plain_phrase
+        )),
+        2
+    );
+    assert_eq!(
+        code(&run(
+            &["polyseed", "decode", "--coin", "aeon", "--format", "viewkey"],
+            &plain_phrase
+        )),
+        2
+    );
+}
+
+/// Multi-group generation, extendable shares, and NFKD SLIP-39 passphrases.
+#[test]
+fn slip39_groups_and_passphrases() {
+    let t = Tmp::new("slip39-options");
+    let secret = "ab".repeat(32);
+    // Single ligature U+FB01 ("ﬁ") NFKD-normalizes to ASCII "fi"; U+00E9 ("é")
+    // NFKD-normalizes to "e" + U+0301 (non-ASCII), which SLIP-39 rejects.
+    let bad_pp = run(
+        &["slip39", "split", "--passphrase"],
+        &format!("{secret}\nCafé\n"),
+    );
+    assert_eq!(code(&bad_pp), 1);
+    assert!(
+        stderr(&bad_pp).contains("printable ASCII"),
+        "{}",
+        stderr(&bad_pp)
+    );
+    let o = run(
+        &[
+            "slip39",
+            "split",
+            "--split",
+            "2:2/3,1/2,2/5",
+            "--passphrase",
+            "--extendable",
+        ],
+        &format!("{secret}\npro\u{fb01}le\npro\u{fb01}le\n"),
+    );
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let lines: Vec<String> = String::from_utf8(o.stdout.clone())
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(lines.len(), 10);
+    assert!(lines[0].starts_with("share g1 1/3: "));
+    assert!(lines[3].starts_with("share g2 1/2: "));
+    assert!(
+        stderr(&o).contains("10 SLIP-39 shares in 3 groups (2 of 3 groups, 33 words each)"),
+        "{}",
+        stderr(&o)
+    );
+    // Group 1 contributes 2/3 and group 2 contributes 1/2. Plain ASCII
+    // "profile" has the same NFKD form as "pro\u{fb01}le".
+    let input = format!("{}\n{}\n{}\nprofile\n", lines[2], lines[0], lines[3]);
+    let c = run(&["slip39", "combine", "--passphrase"], &input);
+    assert_eq!(code(&c), 0, "{}", stderr(&c));
+    assert_eq!(c.stdout, secret.as_bytes());
+    let no_p = run(
+        &["slip39", "combine"],
+        &format!("{}\n{}\n{}\n", lines[2], lines[0], lines[3]),
+    );
+    assert_eq!(code(&no_p), 0);
+    assert_ne!(no_p.stdout, secret.as_bytes());
+    let s39_chk = sidecar::keys::check_bytes(&vec![0xab; 32]);
+    let s39_chk_ok = run(
+        &["slip39", "combine", "--passphrase", "--check", &s39_chk],
+        &input,
+    );
+    assert_eq!(code(&s39_chk_ok), 0, "{}", stderr(&s39_chk_ok));
+    assert_eq!(s39_chk_ok.stdout, secret.as_bytes());
+    let s39_bad_out = t.p("bad-chk-s39.txt");
+    let s39_chk_bad = run(
+        &["slip39", "combine", "--check", &s39_chk, "-o", &s39_bad_out],
+        &format!("{}\n{}\n{}\n", lines[2], lines[0], lines[3]),
+    );
+    assert_eq!(code(&s39_chk_bad), 1);
+    assert!(s39_chk_bad.stdout.is_empty() && !std::path::Path::new(&s39_bad_out).exists());
+    assert!(
+        stderr(&s39_chk_bad).contains("check mismatch"),
+        "{}",
+        stderr(&s39_chk_bad)
+    );
+    for bad in [
+        "1/3",
+        "1:1/1",
+        "1:2/3",
+        "1:1/3",
+        "2:2/3",
+        "0:2/3,1/1",
+        "1:2/17",
+    ] {
+        assert_eq!(
+            code(&run(&["slip39", "split", "--split", bad], "")),
+            2,
+            "{bad}"
+        );
+    }
+}
