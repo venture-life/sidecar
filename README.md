@@ -16,28 +16,6 @@ cargo build --release
 ./target/release/sidecar --help
 ```
 
-## SLIP-39
-
-Split an existing secret into shares. Text input accepts hex, base64/base64url, or a typed key value (`totp`, `hmac`, `ed25519`, `blake2b`, or `poly`, including `+noexport` and optional `NAME=`):
-
-```sh
-sidecar slip39 split
-sidecar slip39 split --split 2/3
-sidecar slip39 split --split 2:2/3,1/2,2/5 --passphrase --extendable
-sidecar slip39 split --in seed.bin --raw
-```
-
-Combine shares until the encoded threshold is met:
-
-```sh
-sidecar slip39 combine
-sidecar slip39 combine --passphrase --check a1b2
-sidecar slip39 combine --b64
-sidecar slip39 combine --binary -o seed.bin
-```
-
-SLIP-39 secrets must have an even length from 16 through 128 bytes. Typed Polyseed input is serialized as the official 32-byte `polyseed_store` representation so its birthday and features survive splitting.
-
 ## Polyseed
 
 Encode bare entropy, typed `poly` records, official `polyseed_store` data, or an unencrypted Monero phrase:
@@ -72,6 +50,28 @@ sidecar polyseed decode --format binary -o secret.bin
 ```
 
 All ten Polyseed languages and named/numeric coin flags are supported. Output formats are `poly`, `key`, `spendkey`, `viewkey`, `address`, `storage`, `storage-binary`, `hex`, `b64`, and `binary`.
+
+## SLIP-39
+
+Split an existing secret into shares. Text input accepts hex, base64/base64url, or a typed key value (`totp`, `hmac`, `ed25519`, `blake2b`, or `poly`, with optional `NAME=`). Typed input is validated and decoded, but **the typing is not preserved in the shares**: except for `poly`, only the raw secret bytes are split. After combining, you must know the original type and parameters separately to reconstruct the typed value.
+
+```sh
+sidecar slip39 split
+sidecar slip39 split --split 2/3
+sidecar slip39 split --split 2:2/3,1/2,2/5 --passphrase --extendable
+sidecar slip39 split --in seed.bin --raw
+```
+
+Combine shares until the encoded threshold is met:
+
+```sh
+sidecar slip39 combine
+sidecar slip39 combine --passphrase --check a1b2
+sidecar slip39 combine --b64
+sidecar slip39 combine --binary -o seed.bin
+```
+
+SLIP-39 secrets must have an even length from 16 through 128 bytes. Typed Polyseed input is the exception to raw-secret extraction: it is serialized as the official 32-byte `polyseed_store` representation, preserving its birthday, features, and checksum.
 
 ## Secret handling
 
