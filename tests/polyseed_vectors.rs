@@ -9,10 +9,12 @@ use unicode_normalization::UnicodeNormalization;
 fn hex(s: &str) -> Vec<u8> {
     assert!(s.len().is_multiple_of(2));
     s.as_bytes()
-        .chunks_exact(2)
-        .map(|c| {
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[hi, lo]| {
             let digit = |b: u8| (b as char).to_digit(16).expect("hex vector") as u8;
-            digit(c[0]) << 4 | digit(c[1])
+            digit(hi) << 4 | digit(lo)
         })
         .collect()
 }

@@ -81,12 +81,12 @@ The CLI includes memory- and terminal-hygiene measures:
 - secret buffers are pre-sized where required and zeroized on drop;
 - piped input avoids `stdin`'s read-ahead buffer, and stdout uses direct unbuffered writes;
 - signals restore the terminal and unwind before being re-raised;
-- core dumps and same-user ptrace access are disabled on Linux;
+- core dumps are disabled (`RLIMIT_CORE=0`), and same-user trace/debugger attach is blocked on Linux, FreeBSD, and macOS;
 - output files are created exclusively with mode `0600`;
 - raw binary output to a terminal is refused;
 - cryptographic operations scrub dead stack frames.
 
-The current process/terminal hardening is Linux/Unix-oriented.
+The CLI targets Unix platforms (Linux, macOS, BSD).
 
 ## Security
 

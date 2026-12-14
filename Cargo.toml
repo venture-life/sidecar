@@ -2,6 +2,7 @@
 name = "sidecar"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 description = "Standalone SLIP-39 and Polyseed secret/mnemonic tool"
 license = "MIT"
 readme = "README.md"

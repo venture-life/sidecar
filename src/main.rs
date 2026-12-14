@@ -1,5 +1,8 @@
 //! sidecar — standalone SLIP-39 and Polyseed secret/mnemonic tool.
 
+#[cfg(not(unix))]
+compile_error!("sidecar's CLI requires a Unix platform");
+
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -293,9 +296,9 @@ fn parse_slip39_split(s: &str) -> Result<Slip39Split, String> {
 
 /// Longest accepted input line (TTY and piped). Both buffers are
 /// pre-sized to this so they never reallocate (a realloc frees an
-/// unwiped copy of the secret). Above the largest v4 bucket (128 KiB),
-/// so a full-size payload can be typed or piped as one line and is
-/// rejected by the capacity check, with its clearer message.
+/// unwiped copy of the secret). Well above any encoded secret, share
+/// line, passphrase or dice roll sequence, so oversized inputs are
+/// rejected cleanly by the command's length check.
 const MAX_LINE: usize = 132 * 1024;
 
 /// Termination signal caught while a prompt was reading (0 = none).
@@ -334,7 +337,7 @@ extern "C" fn on_job_signal(sig: libc::c_int) {
 
 /// While a prompt reads stdin, PROMPT_SIGNALS are caught (recorded in
 /// PROMPT_SIGNAL) instead of killing the process, and blocked except
-/// inside `read_byte`'s ppoll, so a signal can never slip in between
+/// inside `read_byte`'s pselect, so a signal can never slip in between
 /// the flag check and a blocking read. The prompt then fails with
 /// `Interrupted` and unwinds normally: the terminal is restored and
 /// every secret dropped (wiped); `main` finally re-raises the signal.
@@ -344,7 +347,7 @@ extern "C" fn on_job_signal(sig: libc::c_int) {
 /// (recorded in JOB_EVENT; `read_byte` reports them as `Input::Job`).
 struct SignalGuard {
     old_mask: libc::sigset_t,
-    /// mask for ppoll: `old_mask` with the caught signals unblocked
+    /// mask for pselect: `old_mask` with the caught signals unblocked
     wait_mask: libc::sigset_t,
     old_actions: [Option<(libc::c_int, libc::sigaction)>; PROMPT_SIGNALS.len() + JOB_SIGNALS.len()],
     job: bool,
@@ -374,7 +377,7 @@ impl SignalGuard {
             };
             let mut sa: libc::sigaction = std::mem::zeroed();
             libc::sigemptyset(&mut sa.sa_mask);
-            sa.sa_flags = 0; // no SA_RESTART: ppoll must return EINTR
+            sa.sa_flags = 0; // no SA_RESTART: pselect must return EINTR
             for (i, &s) in PROMPT_SIGNALS.iter().chain(job_sigs).enumerate() {
                 let mut old: libc::sigaction = std::mem::zeroed();
                 if libc::sigaction(s, std::ptr::null(), &mut old) != 0 {
@@ -405,7 +408,7 @@ impl Drop for SignalGuard {
     fn drop(&mut self) {
         unsafe {
             // unblock FIRST, while our handler is still installed: a
-            // signal that arrived after the last ppoll is recorded (and
+            // signal that arrived after the last pselect is recorded (and
             // checked by the caller), not fatal here
             libc::pthread_sigmask(libc::SIG_SETMASK, &self.old_mask, std::ptr::null_mut());
             for (s, old) in self.old_actions.iter().flatten() {
@@ -427,11 +430,15 @@ enum Input {
     Job,
 }
 
-/// One byte from `fd`. Waits in ppoll with the caught signals unblocked
-/// (atomically, so none can be missed) and reads with them blocked; a
-/// caught termination signal fails with `Interrupted`.
+/// One byte from `fd` (`0 <= fd < FD_SETSIZE`). Waits in `pselect`
+/// (portable across Linux, macOS and BSDs) with the caught signals
+/// unblocked atomically so none can be missed, and reads with them
+/// blocked; a caught termination signal fails with `Interrupted`.
 fn read_byte(fd: libc::c_int, sig: &SignalGuard) -> std::io::Result<Input> {
     use std::io::{Error as E, ErrorKind as K};
+    if fd < 0 || (fd as usize) >= libc::FD_SETSIZE {
+        return Err(E::new(K::InvalidInput, "fd out of range for pselect"));
+    }
     loop {
         if PROMPT_SIGNAL.load(Ordering::SeqCst) != 0 {
             return Err(interrupted());
@@ -439,12 +446,20 @@ fn read_byte(fd: libc::c_int, sig: &SignalGuard) -> std::io::Result<Input> {
         if sig.job && JOB_EVENT.load(Ordering::SeqCst) != 0 {
             return Ok(Input::Job);
         }
-        let mut p = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
+        let rc = unsafe {
+            let mut rfds: libc::fd_set = std::mem::zeroed();
+            libc::FD_ZERO(&mut rfds);
+            libc::FD_SET(fd, &mut rfds);
+            libc::pselect(
+                fd + 1,
+                &mut rfds,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &sig.wait_mask,
+            )
         };
-        if unsafe { libc::ppoll(&mut p, 1, std::ptr::null(), &sig.wait_mask) } < 0 {
+        if rc < 0 {
             let e = E::last_os_error();
             if e.kind() == K::Interrupted {
                 continue; // flag checked at the top
@@ -501,17 +516,18 @@ fn stop_self() {
 /// caller just (re)applied the prompt's terminal mode, which is all a
 /// continue asks for. Without this, the SIGCONT that ended a stop
 /// inside tcsetattr (SIGTTOU, started in the background) or inside
-/// `stop_self` would be delivered at the next ppoll and redo it.
+/// `stop_self` would be delivered at the next `pselect` and redo it.
+///
+/// Uses `pthread_sigmask` unblock/reblock (with `on_job_signal` already
+/// installed by `SignalGuard`) rather than `sigtimedwait`, which is not
+/// available on macOS or OpenBSD.
 fn consume_cont() {
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         libc::sigaddset(&mut set, libc::SIGCONT);
-        let zero = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        while libc::sigtimedwait(&set, std::ptr::null_mut(), &zero) == libc::SIGCONT {}
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
     JOB_EVENT.fetch_and(!JOB_CONT, Ordering::SeqCst);
 }
@@ -533,7 +549,7 @@ impl Drop for TermRestore {
 /// repeat-confirmation could not notice.)
 ///
 /// Non-canonical mode: the kernel's canonical line buffer silently
-/// truncates lines at 4 KiB, below the largest slot. ISIG is off, so
+/// truncates lines at 4 KiB. ISIG is off, so
 /// ^C/^\ arrive as bytes and abort via a normal return (the guard
 /// restores the terminal). Signals from elsewhere (kill, hangup) are
 /// caught by `SignalGuard` and abort the same way.
@@ -664,8 +680,8 @@ fn read_tty_line(prompt: &str) -> std::io::Result<Zeroizing<String>> {
 /// Deliberately NOT `std::io::stdin()`: its process-global 8 KiB
 /// BufReader would keep piped secrets (and read-ahead of later lines)
 /// for the life of the process, unwiped and unreachable. One syscall
-/// per byte reads nothing past the newline, so the next prompt (or a
-/// `--payload-file /dev/stdin`) sees the rest of the stream intact.
+/// per byte reads nothing past the newline, so the next prompt sees
+/// the rest of the stream intact.
 /// Line ending: LF; trailing CRs are dropped (CRLF input). A final
 /// line without LF is accepted; EOF before any byte is an error.
 fn read_piped_line() -> std::io::Result<Zeroizing<String>> {
@@ -745,13 +761,13 @@ fn retry_or_fail(tty: bool, msg: &str) -> std::io::Result<()> {
     }
 }
 
-/// Every NEW secret (passphrase or typed payload) must be re-enterable
-/// byte-exact at a terminal later, by any input path: no control
-/// characters except TAB. BS/DEL/^U/^C/^D are editing keys on a TTY and
-/// literal bytes in a pipe, and escape sequences (arrow keys) are
-/// invisible. Passphrases must also be non-empty (an empty passphrase
-/// opens its slot for anyone). Current passphrases are NOT checked:
-/// blobs made elsewhere (e.g. the Python library) must stay openable.
+/// Every NEW secret or passphrase must be re-enterable byte-exact at
+/// a terminal later, by any input path: no control characters except
+/// TAB. BS/DEL/^U/^C/^D are editing keys on a TTY and literal bytes in
+/// a pipe, and escape sequences (arrow keys) are invisible. New
+/// passphrases must also be non-empty. Existing passphrases during
+/// recovery are NOT checked here so inputs created by other tools stay
+/// recoverable.
 fn check_typable(s: &str, kind: &str) -> Result<(), String> {
     if kind == "passphrase" && s.is_empty() {
         return Err("passphrase must not be empty".into());
@@ -759,13 +775,8 @@ fn check_typable(s: &str, kind: &str) -> Result<(), String> {
     if let Some(c) = s.chars().find(|&c| c.is_control() && c != '\t') {
         return Err(format!(
             "{kind} contains control character U+{:04X} (arrow key or escape \
-             sequence?); only TAB is allowed{}",
+             sequence?); only TAB is allowed",
             c as u32,
-            if kind == "payload" {
-                " — use --payload-file for arbitrary bytes"
-            } else {
-                ""
-            }
         ));
     }
     Ok(())
@@ -774,7 +785,7 @@ fn check_typable(s: &str, kind: &str) -> Result<(), String> {
 /// Echo-off entry, typed twice (the only confirmation that works
 /// without showing the secret). Content (`check_typable`) and, with
 /// `max`, size are checked right after the FIRST entry — before the
-/// repeat and before any Argon2 run.
+/// repeat prompt.
 fn prompt_confirmed(
     label: &str,
     max: Option<usize>,
@@ -892,10 +903,7 @@ fn prompt_polyseed_passphrase(confirm: bool) -> std::io::Result<Zeroizing<String
 
 fn check_size(pt: &[u8], max: usize) -> Result<(), String> {
     if pt.len() > max {
-        Err(format!(
-            "{} bytes exceeds the {max}-byte slot capacity",
-            pt.len()
-        ))
+        Err(format!("{} bytes exceeds the {max}-byte limit", pt.len()))
     } else {
         Ok(())
     }
@@ -1061,8 +1069,8 @@ fn run() -> Result<i32, Error> {
     }
 }
 
-/// Prompt SLIP-39 shares until a complete set is collected (`--shares`
-/// and `slip39 combine`), then recover the raw master secret bytes.
+/// Prompt SLIP-39 shares until a complete set is collected (`slip39 combine`),
+/// then recover the raw master secret bytes.
 fn collect_shares(with_passphrase: bool) -> Result<Zeroizing<Vec<u8>>, Error> {
     use sidecar::slip39::{Collector, Progress, Share};
     let tty = stdin_tty();
@@ -1089,7 +1097,7 @@ fn collect_shares(with_passphrase: bool) -> Result<Zeroizing<Vec<u8>>, Error> {
     c.finish(sp.as_bytes()).map_err(Error::Msg)
 }
 
-/// Standalone `sidecar slip39 split|combine` sidecar: zero blob, zero Argon2.
+/// Standalone `sidecar slip39 split|combine` command handler.
 fn slip39_cmd(sc: Slip39Cmd) -> Result<i32, Error> {
     const SLIP39_MAX_SECRET: usize = 128; // SLIP-39 max master secret (even, 16..=128 B)
     match sc {
@@ -1779,12 +1787,13 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
     }
 }
 
-/// Process-wide hardening, before any secret exists: no core dumps
-/// (RLIMIT_CORE=0) and non-dumpable (PR_SET_DUMPABLE=0 also blocks
-/// same-uid ptrace attach and /proc/<pid>/mem reads). Passphrases,
-/// plaintexts and payload buffers live in ordinary heap memory, so
-/// MADV_DONTDUMP on the key buffers alone would not cover them.
-/// Fails closed: if either call fails, refuse to run.
+/// Process-wide hardening, before any secret exists: disable core dumps
+/// (`RLIMIT_CORE=0` on all Unix platforms) and block same-uid debugger /
+/// trace attach where the OS exposes a per-process control (`PR_SET_DUMPABLE`
+/// on Linux/Android, `PROC_TRACE_CTL` on FreeBSD, `PT_DENY_ATTACH` on macOS).
+/// Passphrases, mnemonics and secret buffers live in ordinary heap memory, so
+/// `MADV_DONTDUMP` on individual buffers alone would not cover them.
+/// Fails closed: if a supported hardening call fails, refuse to run.
 fn harden_process() -> Result<(), Error> {
     let zero = libc::rlimit {
         rlim_cur: 0,
@@ -1796,11 +1805,37 @@ fn harden_process() -> Result<(), Error> {
             std::io::Error::last_os_error()
         )));
     }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
         return Err(Error::Msg(format!(
             "cannot mark process non-dumpable: {}",
             std::io::Error::last_os_error()
         )));
+    }
+    #[cfg(target_os = "freebsd")]
+    {
+        let mut trace_ctl: libc::c_int = libc::PROC_TRACE_CTL_DISABLE;
+        if unsafe {
+            libc::procctl(
+                libc::P_PID,
+                0,
+                libc::PROC_TRACE_CTL,
+                (&raw mut trace_ctl).cast(),
+            )
+        } != 0
+        {
+            return Err(Error::Msg(format!(
+                "cannot disable process tracing: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if unsafe { libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) } == -1 {
+        let e = std::io::Error::last_os_error();
+        // When already traced (e.g. running under lldb in development), Apple's
+        // PT_DENY_ATTACH terminates or returns ENOTSUP; treat any error as fatal.
+        return Err(Error::Msg(format!("cannot disable debugger attach: {e}")));
     }
     Ok(())
 }

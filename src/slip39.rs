@@ -1,4 +1,4 @@
-//! SLIP-0039 Shamir shares (https://github.com/satoshilabs/slips/blob/master/slip-0039.md).
+//! SLIP-0039 Shamir shares (<https://github.com/satoshilabs/slips/blob/master/slip-0039.md>).
 //!
 //! [`generate`] makes a single-group T-of-N set, [`generate_groups`]
 //! handles general group thresholds, and [`Collector`] gathers typed shares
@@ -608,8 +608,8 @@ pub fn generate_groups(
     })
 }
 
-/// A fresh random master secret, split `t`-of-`n`: returns the slot
-/// passphrase it stands for and the share mnemonics.
+/// A fresh random master secret, split `t`-of-`n`: returns the
+/// lowercase-hex master secret and the share mnemonics.
 pub fn new_split(t: u8, n: u8) -> Res<(Zeroizing<String>, Vec<Zeroizing<String>>)> {
     new_split_with_passphrase(t, n, b"")
 }
@@ -631,7 +631,7 @@ pub fn new_split_with_passphrase(
     })
 }
 
-/// The slot passphrase for a master secret: lowercase hex.
+/// Lowercase-hex encoding of a master secret.
 pub fn passphrase_from_master(ms: &[u8]) -> Zeroizing<String> {
     let mut s = Zeroizing::new(String::with_capacity(ms.len() * 2));
     for b in ms {

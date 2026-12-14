@@ -42,12 +42,12 @@ impl Drop for Tmp {
     }
 }
 
-/// Standalone `sidecar slip39 split|combine` sidecar:
+/// Standalone `sidecar slip39 split|combine`:
 ///   - 1/1 default (33 words for 32 B, 59 words for 64 B) + T/N splits;
-///   - accepts hex, base64(url), typed keys (`sidecar read` output), `--in`, and `--raw`;
+///   - accepts hex, base64(url), typed keys, `--in`, and `--raw`;
 ///   - `combine` outputs hex (default), `--b64`, or `--binary`, and accepts
 ///     4-letter prefixes as well as `share I/N: ` labels directly;
-///   - check XXXX matches `key list` / `key import`;
+///   - check XXXX matches across split and combine;
 ///   - odd / <16 B / >128 B secrets and 1/N (N>1) refused cleanly.
 #[test]
 fn slip39_sidecar() {
@@ -124,7 +124,7 @@ fn slip39_sidecar() {
     assert_eq!(code(&c), 0, "{}", stderr(&c));
     assert_eq!(c.stdout, raw64_hex.as_bytes());
 
-    // 3. Typed key input (`ed25519:...`, as output by `sidecar read`)
+    // 3. Typed key input (`ed25519:...`)
     let typed = format!("ed25519:{seed_b64u}\n");
     let o = run(&["slip39", "split"], &typed);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
@@ -379,8 +379,8 @@ fn polyseed_sidecar() {
     );
     assert_eq!(code(&dice), 0, "{}", stderr(&dice));
     let dice_secret = [
-        0x02, 0xa9, 0x4d, 0xed, 0xaa, 0x2a, 0xcc, 0xa5, 0xd0, 0xbf, 0xdb, 0x92, 0x21, 0x34, 0xc3,
-        0xd0, 0xf7, 0x51, 0x20,
+        0x4d, 0x52, 0xfc, 0x92, 0x8d, 0xd7, 0x0b, 0x24, 0xa8, 0xef, 0xb2, 0x85, 0x66, 0x95, 0xfd,
+        0x95, 0x91, 0x14, 0x19,
     ];
     let dice_want = sidecar::polyseed::Polyseed::new(&dice_secret, 213, 5)
         .unwrap()
@@ -389,7 +389,7 @@ fn polyseed_sidecar() {
             sidecar::polyseed::Language::ENGLISH,
             None,
         );
-    assert_eq!(dice.stdout, format!("{}\n", &*dice_want).as_bytes());
+    assert_eq!(dice.stdout, format!("{}\n", *dice_want).as_bytes());
     assert!(
         stderr(&dice).contains("generated Polyseed"),
         "{}",
@@ -773,7 +773,7 @@ fn slip39_groups_and_passphrases() {
     );
     assert_eq!(code(&no_p), 0);
     assert_ne!(no_p.stdout, secret.as_bytes());
-    let s39_chk = sidecar::keys::check_bytes(&vec![0xab; 32]);
+    let s39_chk = sidecar::keys::check_bytes(&[0xab; 32]);
     let s39_chk_ok = run(
         &["slip39", "combine", "--passphrase", "--check", &s39_chk],
         &input,

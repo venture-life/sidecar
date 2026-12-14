@@ -120,8 +120,7 @@ pub enum Key {
     Ed25519 {
         seed: Box<Zeroizing<[u8; ED25519_SEED_LEN]>>,
     },
-    /// Keyed BLAKE2b-512: a derivation key (`edit --gen --from`,
-    /// `key new --from`), no oracle command computes with it.
+    /// Keyed BLAKE2b-512 derivation key.
     Blake2b {
         key: Zeroizing<Vec<u8>>,
     },
@@ -136,10 +135,10 @@ impl std::fmt::Debug for Key {
     }
 }
 
-/// The 4-hex-digit check value (KEYS.md §2.3): first 2 bytes of
-/// SHA-256 of `bytes`, to compare with a paper copy. The full digest
-/// is secret-equivalent (for an HMAC key > 64 bytes it is the HMAC key)
-/// and is wiped; `scrubbed` wipes dead stack frames.
+/// The 4-hex-digit check value: first 2 bytes of SHA-256 of `bytes`,
+/// to compare with a paper copy. The full digest is secret-equivalent
+/// (for an HMAC key > 64 bytes it is the HMAC key) and is wiped;
+/// `scrubbed` wipes dead stack frames.
 pub fn check_bytes(bytes: &[u8]) -> String {
     use sha2::Digest;
     crate::scrubbed(|| {
@@ -162,10 +161,9 @@ impl Key {
         }
     }
 
-    /// The check value (KEYS.md §2.3): the first 4 hex digits of
-    /// SHA-256 of the key bytes as stored (ed25519: the 32-byte seed),
-    /// to compare with a paper copy. `None` for totp (issued by the
-    /// service; no paper copy).
+    /// The check value: the first 4 hex digits of SHA-256 of the key
+    /// bytes as stored (ed25519: the 32-byte seed), to compare with a
+    /// paper copy. `None` for totp (issued by the service; no paper copy).
     pub fn check(&self) -> Option<String> {
         let bytes: &[u8] = match self {
             Key::Totp { .. } => return None,
@@ -205,8 +203,7 @@ pub fn kind_of(value: &[u8]) -> Option<Kind> {
 
 /// True if `value` carries the `+noexport` flag: it starts with
 /// `<known type>+noexport:`. Deliberately does not require the rest to
-/// parse, so a damaged marked value is still never exported (fails
-/// closed, KEYS.md §1.3).
+/// parse, so a damaged marked value is still recognized (fails closed).
 pub fn marked(value: &[u8]) -> bool {
     Kind::ALL.iter().any(|k| {
         let p = k.name().len();
@@ -217,7 +214,7 @@ pub fn marked(value: &[u8]) -> bool {
     })
 }
 
-/// Parse a typed value exactly (KEYS.md §1.1).
+/// Parse a typed value exactly.
 pub fn parse(value: &[u8]) -> Result<Typed, ParseError> {
     let Some(kind) = kind_of(value) else {
         return err(
@@ -358,9 +355,8 @@ pub fn encode(t: &Typed) -> Zeroizing<Vec<u8>> {
     out
 }
 
-/// TOTP import input (KEYS.md §2.2): a bare base32 secret
-/// (spaces and `=` padding removed, letters upper-cased; stored as
-/// sha1/6/30) or an `otpauth://totp/…` URI.
+/// Decode hex, standard base64 (with or without `=` padding), or
+/// base64url (with or without `=` padding) into raw bytes.
 pub fn import_bytes(input: &str) -> Result<Zeroizing<Vec<u8>>, ParseError> {
     let s = input.trim().as_bytes();
     if s.is_empty() {

@@ -1,4 +1,4 @@
-//! Polyseed mnemonic encoding (https://github.com/tevador/polyseed).
+//! Polyseed mnemonic encoding (<https://github.com/tevador/polyseed>).
 //!
 //! `Polyseed` records store the canonical 150-bit secret and its metadata
 //! (`from_bare` canonicalizes bare 19-byte entropy); `keygen`,
@@ -585,7 +585,7 @@ impl Polyseed {
             let mut found: Option<(Zeroizing<[u16; NUM_WORDS]>, Language)> = None;
             for l in Language::ALL
                 .into_iter()
-                .filter(|l| lang.map_or(true, |chosen| chosen == *l))
+                .filter(|l| lang.is_none_or(|chosen| chosen == *l))
             {
                 let mut idx = Zeroizing::new([0u16; NUM_WORDS]);
                 let mut ok = true;
@@ -944,24 +944,23 @@ pub fn keccak256(data: &[u8], out: &mut [u8; 32]) {
 
     const RATE: usize = 136;
     let mut st = Zeroizing::new([0u64; 25]);
-    let mut chunks = data.chunks_exact(RATE);
-    for block in &mut chunks {
-        for (i, word) in block.chunks_exact(8).enumerate() {
-            st[i] ^= u64::from_le_bytes(word.try_into().unwrap());
+    let (blocks, rem) = data.as_chunks::<RATE>();
+    for block in blocks {
+        for (i, word) in block.as_chunks::<8>().0.iter().enumerate() {
+            st[i] ^= u64::from_le_bytes(*word);
         }
         permute(&mut st);
     }
-    let rem = chunks.remainder();
     let mut last = Zeroizing::new([0u8; RATE]);
     last[..rem.len()].copy_from_slice(rem);
     last[rem.len()] ^= 0x01;
     last[RATE - 1] ^= 0x80;
-    for (i, word) in last.chunks_exact(8).enumerate() {
-        st[i] ^= u64::from_le_bytes(word.try_into().unwrap());
+    for (i, word) in last.as_chunks::<8>().0.iter().enumerate() {
+        st[i] ^= u64::from_le_bytes(*word);
     }
     permute(&mut st);
-    for (i, dst) in out.chunks_exact_mut(8).enumerate() {
-        dst.copy_from_slice(&st[i].to_le_bytes());
+    for (i, dst) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        *dst = st[i].to_le_bytes();
     }
 }
 
@@ -996,7 +995,7 @@ pub fn monero_encode_address(tag: u8, spend_pub: &[u8; 32], view_pub: &[u8; 32])
     raw[65..69].copy_from_slice(&chk[..4]);
 
     let mut out = String::with_capacity(95);
-    for chunk in raw[..64].chunks_exact(8) {
+    for chunk in raw[..64].as_chunks::<8>().0 {
         encode_block(chunk, &mut out);
     }
     encode_block(&raw[64..69], &mut out);
@@ -1037,7 +1036,7 @@ pub fn monero_address_from_seed(seed: &[u8; 32], major: u32, minor: u32) -> Stri
         let mut m_hash = Zeroizing::new([0u8; 32]);
         keccak256(&sub_in[..], &mut m_hash);
         let mut m = Scalar::from_bytes_mod_order_wide(&wide64(&m_hash));
-        let big_d = &big_b + &(ED25519_BASEPOINT_TABLE * &m);
+        let big_d = big_b + (ED25519_BASEPOINT_TABLE * &m);
         m.zeroize();
         let big_c = a * big_d;
         a.zeroize();
@@ -1215,8 +1214,8 @@ mod tests {
         assert_eq!(
             p.secret(),
             &[
-                0x02, 0xa9, 0x4d, 0xed, 0xaa, 0x2a, 0xcc, 0xa5, 0xd0, 0xbf, 0xdb, 0x92, 0x21, 0x34,
-                0xc3, 0xd0, 0xf7, 0x51, 0x20
+                0x4d, 0x52, 0xfc, 0x92, 0x8d, 0xd7, 0x0b, 0x24, 0xa8, 0xef, 0xb2, 0x85, 0x66, 0x95,
+                0xfd, 0x95, 0x91, 0x14, 0x19
             ]
         );
         assert_eq!(
