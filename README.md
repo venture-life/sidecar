@@ -31,7 +31,7 @@ sidecar polyseed encode --coin aeon --language french
 Dice derivation uses a versioned, binary domain tag:
 
 ```text
-SHA-256("sidecar-polyseed-dice-v1\0\xff\xff" || canonical_roll_digits)
+SHA-256("sidecar-polyseed-dice-v1\0" || canonical_roll_digits)
 ```
 
 The first 19 digest bytes are used, with the top two bits of byte 18 cleared.

@@ -655,8 +655,7 @@ fn polyseed_sidecar() {
         );
     }
 
-    // `--format spendkey` (key mod l), `--format viewkey`, `--format address [--index X,Y]`,
-    // and `sidecar pubkey BLOB KEY [--index X,Y]` (even on +noexport `N`):
+    // `--format spendkey` (key mod l), `--format viewkey`, `--format address [--index X,Y]`
     let feather_phrase = "usage future win what siege time horse old visit speed toy cable topple vague convince exclude\n";
     let spend = run(
         &["polyseed", "decode", "--format", "spendkey"],

@@ -360,7 +360,7 @@ impl Polyseed {
 
     /// Hash at least 60 six-sided-dice rolls into a canonical 150-bit secret.
     /// ASCII whitespace is ignored; the exact preimage is
-    /// `SHA-256("sidecar-polyseed-dice-v1\0\xff\xff" || canonical_roll_digits)`.
+    /// `SHA-256("sidecar-polyseed-dice-v1\0" || canonical_roll_digits)`.
     /// The versioned binary domain tag separates this derivation from other uses.
     pub fn from_dice(input: &str, birthday: u16, features: u8) -> Res<Polyseed> {
         crate::scrubbed(|| {
