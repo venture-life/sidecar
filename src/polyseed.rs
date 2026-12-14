@@ -380,7 +380,7 @@ impl Polyseed {
             }
             let mut digest = Box::new(Zeroizing::new([0u8; 32]));
             let mut h = Sha256::new();
-            h.update(b"sidecar-polyseed-dice-v1\0\xff\xff");
+            h.update(b"sidecar-polyseed-dice-v1\0");
             h.update(&rolls[..]);
             h.finalize_into((&mut digest[..]).try_into().expect("32 bytes"));
             digest[18] &= 0x3f;
