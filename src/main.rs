@@ -41,7 +41,9 @@ enum Slip39Cmd {
         after_help = "Default is `1/1` (one paper backup share with a 30-bit RS1024 checksum):\n  \
         20 words for 16 B, 33 words for 32 B, 59 words for 64 B.\n\
         `--split T/N` makes one threshold group; `--split GT:T/N,...` makes a multi-group set.\n\
-        SLIP-39 requires an even secret length between 16 and 128 bytes.\n\n\
+        SLIP-39 requires an even secret length between 16 and 128 bytes.\n\
+        Typed `poly:...` input is split as 32-byte `polyseed_store` (`check` covers those 32 bytes,\n\
+        not the 19-byte Polyseed secret); other typed keys split their raw secret bytes.\n\n\
         Examples:\n  \
         ./ed25519_seed.py ~/.ssh/id_ed25519 --decrypt | sidecar slip39 split\n  \
         cat master.hex | sidecar slip39 split --split 2/3\n  \

@@ -25,7 +25,7 @@ sidecar polyseed encode
 sidecar polyseed encode --random --passphrase
 sidecar polyseed encode --dice --birthday 2026-02
 sidecar polyseed encode --in secret.bin --raw --birthday index:213 --features 0
-sidecar polyseed encode --coin aeon --language french
+sidecar polyseed encode --coin wownero --language pt
 ```
 
 Dice derivation uses a versioned, binary domain tag:
@@ -53,7 +53,7 @@ All ten Polyseed languages and named/numeric coin flags are supported. Output fo
 
 ## SLIP-39
 
-Split an existing secret into shares. Text input accepts hex, base64/base64url, or a typed key value (`totp`, `hmac`, `ed25519`, `blake2b`, or `poly`, with optional `NAME=`). Typed input is validated and decoded, but **the typing is not preserved in the shares**: except for `poly`, only the raw secret bytes are split. After combining, you must know the original type and parameters separately to reconstruct the typed value.
+Split secrets into single-share backups (`1/1` default), threshold sets (`T/N`), or multi-group sets (`GT:T/N,...`), with optional passphrase encryption and extendable shares. Input can be `--raw` bytes, hex, base64/base64url, or a validated typed key (`poly`, `ed25519`, `hmac`, `blake2b`, or `totp`, with optional `NAME=`). Typed `poly` records are serialized into Polyseed's 32-byte `polyseed_store` format so birthday, features, and checksum round-trip directly into `polyseed encode`; other typed keys split their raw secret bytes without storing the type header in the shares.
 
 ```sh
 sidecar slip39 split
@@ -71,7 +71,7 @@ sidecar slip39 combine --b64
 sidecar slip39 combine --binary -o seed.bin
 ```
 
-SLIP-39 secrets must have an even length from 16 through 128 bytes. Typed Polyseed input is the exception to raw-secret extraction: it is serialized as the official 32-byte `polyseed_store` representation, preserving its birthday, features, and checksum.
+SLIP-39 secrets must have an even length from 16 through 128 bytes. `slip39`'s `check XXXX` always hashes the exact byte payload split/recovered — for `poly` input, that is the 32-byte `polyseed_store` (distinct from `polyseed`'s check over the 19-byte secret).
 
 ## Secret handling
 
