@@ -34,7 +34,17 @@ Dice derivation uses a versioned, binary domain tag:
 SHA-256("sidecar-polyseed-dice-v1\0" || canonical_roll_digits)
 ```
 
-The first 19 digest bytes are used, with the top two bits of byte 18 cleared.
+The first 19 digest bytes are used, with the top two bits of byte 18 cleared. For example, in Python (`secret.hex()` is the input to `sidecar polyseed encode`):
+
+```python
+digest = hashlib.sha256()
+digest.update(b"sidecar-polyseed-dice-v1\0")
+digest.update(b"canonical dice digits, 1 to 6")
+secret = digest.digest()[:19]
+secret = secret[:18] + bytes([secret[18] & 0x3f])
+```
+
+The `0x3f` masking is optional for `sidecar polyseed encode`, which canonicalizes bare entropy automatically but prints a warning if it changes the input.
 
 Decode a 16-word phrase:
 
