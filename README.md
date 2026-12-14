@@ -34,7 +34,7 @@ Dice derivation uses a versioned, binary domain tag:
 SHA-256("sidecar-polyseed-dice-v1\0" || canonical_roll_digits)
 ```
 
-The first 19 digest bytes are used, with the top two bits of byte 18 cleared. For example, in Python (`secret.hex()` is the input to `sidecar polyseed encode`):
+The first 19 digest bytes are used, with the top two bits of byte 18 cleared. For example, in Python (`secret.hex()` is the input to `sidecar polyseed encode --birthday ...`):
 
 ```python
 digest = hashlib.sha256()
@@ -61,6 +61,8 @@ sidecar polyseed decode --format binary -o secret.bin
 
 All ten Polyseed languages and named/numeric coin flags are supported. Output formats are `poly`, `key`, `spendkey`, `viewkey`, `address`, `storage`, `storage-binary`, `hex`, `b64`, and `binary`.
 
+The `hex`, `b64`, and `binary` formats contain only the 19-byte secret. Without separately knowing its birthday and features, they are not sufficient to recover the original phrase (re-encoding a bare 19-byte secret requires an explicit `--birthday`); use `poly` or a storage format for self-contained output.
+
 ## SLIP-39
 
 Split secrets into single-share backups (`1/1` default), threshold sets (`T/N`), or multi-group sets (`GT:T/N,...`), with optional passphrase encryption and extendable shares. Input can be `--raw` bytes, hex, base64/base64url, or a validated typed key (`poly`, `ed25519`, `hmac`, `blake2b`, or `totp`, with optional `NAME=`). Typed `poly` records are serialized into Polyseed's 32-byte `polyseed_store` format so birthday, features, and checksum round-trip directly into `polyseed encode`; other typed keys split their raw secret bytes without storing the type header in the shares.
@@ -81,7 +83,7 @@ sidecar slip39 combine --b64
 sidecar slip39 combine --binary -o seed.bin
 ```
 
-SLIP-39 secrets must have an even length from 16 through 128 bytes. `slip39`'s `check XXXX` always hashes the exact byte payload split/recovered — for `poly` input, that is the 32-byte `polyseed_store` (distinct from `polyseed`'s check over the 19-byte secret).
+SLIP-39 secrets must have an even length from 16 through 128 bytes. For typed `poly` input and any valid unencrypted 32-byte `polyseed_store` payload, `slip39 split` and `slip39 combine --check` use the same check as `polyseed encode` and `polyseed decode`: SHA-256 over the 19-byte Polyseed secret, not its storage metadata. Other payloads use the exact bytes split or recovered. Re-encoding the same 19-byte secret with a different birthday or features therefore keeps the same check.
 
 ## Secret handling
 

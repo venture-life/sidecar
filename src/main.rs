@@ -42,8 +42,9 @@ enum Slip39Cmd {
         20 words for 16 B, 33 words for 32 B, 59 words for 64 B.\n\
         `--split T/N` makes one threshold group; `--split GT:T/N,...` makes a multi-group set.\n\
         SLIP-39 requires an even secret length between 16 and 128 bytes.\n\
-        Typed `poly:...` input is split as 32-byte `polyseed_store` (`check` covers those 32 bytes,\n\
-        not the 19-byte Polyseed secret); other typed keys split their raw secret bytes.\n\n\
+        Typed `poly:...` input is split as 32-byte `polyseed_store`; its `check` covers the\n\
+        19-byte Polyseed secret, as it does for any valid unencrypted storage input. Other\n\
+        typed keys split their raw secret bytes.\n\n\
         Examples:\n  \
         ./ed25519_seed.py ~/.ssh/id_ed25519 --decrypt | sidecar slip39 split\n  \
         cat master.hex | sidecar slip39 split --split 2/3\n  \
@@ -117,7 +118,9 @@ enum PolyseedCmd {
             --random generates a fresh secret instead of reading input\n  \
             --dice hashes 60 or more six-sided-dice rolls into a secret\n\n\
             Phrase, typed and storage inputs carry their own birthday/features;\n\
-            --birthday/--features apply only to bare secrets, --random and --dice."
+            --birthday/--features apply only to bare secrets, --random and --dice.\n\
+            Bare 19-byte secrets require an explicit --birthday (e.g. --birthday now);\n\
+            --random and --dice default to --birthday now."
     )]
     Encode {
         /// Coin flag (monero/xmr, aeon, wownero, beldex, or 0..2047)
@@ -126,7 +129,7 @@ enum PolyseedCmd {
         /// Mnemonic language (English/en, jp/ja, ko, es, fr, it, cs, pt, zh_s, zh_t)
         #[arg(long, default_value = "english", value_parser = sidecar::polyseed::Language::parse)]
         language: sidecar::polyseed::Language,
-        /// Bare entropy: birthday (`now`, `YYYY-MM`, `YYYY-MM-DD` or `index:N`; default now)
+        /// Birthday (`now`, `YYYY-MM`, `YYYY-MM-DD` or `index:N`; required for bare 19 B, default now for --random/--dice)
         #[arg(long, value_name = "WHEN")]
         birthday: Option<String>,
         /// Bare entropy: user feature bits, 0..7 (default 0)
@@ -152,7 +155,11 @@ enum PolyseedCmd {
         out: Option<PathBuf>,
     },
     /// Decode a 16-word Polyseed phrase to a typed poly record, derived key, storage or raw entropy
-    #[command(override_usage = "sidecar polyseed decode [OPTIONS]")]
+    #[command(
+        override_usage = "sidecar polyseed decode [OPTIONS]",
+        after_help = "hex, b64 and binary contain only the 19-byte secret: without separately\n\
+                      knowing its birthday and features, they are not enough to recover the phrase."
+    )]
     Decode {
         /// Coin flag (monero/xmr, aeon, wownero, beldex, or 0..2047)
         #[arg(long, default_value = "monero", value_parser = sidecar::polyseed::Coin::parse)]
@@ -1204,7 +1211,7 @@ fn slip39_cmd(sc: Slip39Cmd) -> Result<i32, Error> {
             } else {
                 Zeroizing::new(String::new())
             };
-            let check = sidecar::keys::check_bytes(&secret);
+            let check = sidecar::keys::slip39_check_bytes(&secret);
             let shares = sidecar::slip39::generate_groups(
                 split.gt,
                 &split.groups,
@@ -1283,7 +1290,7 @@ fn slip39_cmd(sc: Slip39Cmd) -> Result<i32, Error> {
             refuse_binary_tty(binary, &out)?;
             let ms = collect_shares(passphrase)?;
             let len = ms.len();
-            let check = sidecar::keys::check_bytes(&ms);
+            let check = sidecar::keys::slip39_check_bytes(&ms);
             if let Some(want) = &want_check {
                 if &check != want {
                     drop(ms);
@@ -1375,6 +1382,13 @@ fn parse_polyseed_encode_bytes(
             POLYSEED_TEXT_INPUT_HINT
         )));
     }
+    if birthday.is_none() {
+        return Err(Error::Code(
+            "bare 19-byte Polyseed secret has no birthday; pass --birthday WHEN (e.g. --birthday now)"
+                .into(),
+            2,
+        ));
+    }
     let meta = polyseed_metadata(birthday, features)?;
     let (p, transformed) =
         sidecar::polyseed::Polyseed::from_bare(bytes, meta.birthday, meta.features)
@@ -1387,8 +1401,7 @@ fn parse_polyseed_encode_bytes(
 
 /// Parse text secret input for `polyseed encode` (typed `poly` record,
 /// unencrypted 16-word Monero phrase, 32-byte `polyseed_store` hex/base64,
-/// or bare 19-byte hex/base64). Default `now` metadata is resolved lazily
-/// only when input is bare 19-byte entropy.
+/// or bare 19-byte hex/base64 with explicit `--birthday`).
 fn parse_polyseed_encode_text(
     text: &str,
     birthday: Option<&str>,

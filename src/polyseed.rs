@@ -509,10 +509,10 @@ impl Polyseed {
         })
     }
 
-    /// Load a 32-byte unencrypted `polyseed_load` binary blob, verifying
-    /// header, canonical secret bits, footer, GF(2048) checksum, and
-    /// feature flags.
-    pub fn from_storage(storage: &[u8]) -> Res<Polyseed> {
+    /// Validate a 32-byte unencrypted `polyseed_load` binary blob (header,
+    /// canonical secret bits, footer, GF(2048) checksum, and feature flags),
+    /// returning `(secret, birthday, features)`.
+    fn validate_storage(storage: &[u8]) -> Res<(&[u8; SECRET_LEN], u16, u8)> {
         if storage.len() != STORAGE_LEN {
             return Err(format!("Polyseed storage must be {STORAGE_LEN} bytes"));
         }
@@ -540,9 +540,10 @@ impl Polyseed {
             if (v2 & !0x07ff) != STORAGE_FOOTER {
                 return Err("invalid Polyseed 32-byte storage footer".into());
             }
-            let mut s = Box::new(Zeroizing::new([0u8; SECRET_LEN]));
-            s.copy_from_slice(&storage[10..10 + SECRET_LEN]);
-            let mut poly = data_to_poly(&s, birthday, features);
+            let secret: &[u8; SECRET_LEN] = storage[10..10 + SECRET_LEN]
+                .try_into()
+                .expect("checked length");
+            let mut poly = data_to_poly(secret, birthday, features);
             poly[0] = checksum;
             if eval(&poly) != 0 {
                 return Err("Polyseed 32-byte storage checksum mismatch".into());
@@ -555,12 +556,31 @@ impl Polyseed {
                     "Polyseed 32-byte storage is passphrase-encrypted; decrypt first".into(),
                 );
             }
+            Ok((secret, birthday, features))
+        })
+    }
+
+    /// Load a 32-byte unencrypted `polyseed_load` binary blob, verifying
+    /// header, canonical secret bits, footer, GF(2048) checksum, and
+    /// feature flags.
+    pub fn from_storage(storage: &[u8]) -> Res<Polyseed> {
+        let (secret, birthday, features) = Self::validate_storage(storage)?;
+        crate::scrubbed(|| {
+            let mut s = Box::new(Zeroizing::new([0u8; SECRET_LEN]));
+            s.copy_from_slice(secret);
             Ok(Polyseed {
                 secret: s,
                 birthday,
                 features,
             })
         })
+    }
+
+    /// Return the 19-byte secret only when `storage` is a completely valid
+    /// unencrypted 32-byte `polyseed_store` representation (accepted by
+    /// `from_storage`).
+    pub fn storage_secret(storage: &[u8]) -> Option<&[u8]> {
+        Self::validate_storage(storage).ok().map(|(s, _, _)| &s[..])
     }
 
     /// Parse and checksum-verify a 16-word phrase before any passphrase prompt.
@@ -1193,8 +1213,25 @@ mod tests {
             for bit in 0..8 {
                 s1[i] ^= 1u8 << bit;
                 assert!(Polyseed::from_storage(&s1).is_err(), "byte {i} bit {bit}");
+                assert!(
+                    Polyseed::storage_secret(&s1).is_none(),
+                    "byte {i} bit {bit}"
+                );
                 s1[i] ^= 1u8 << bit;
             }
+        }
+        // Structurally valid storage with ENCRYPTED (0x10) or RESERVED (0x08) feature bits
+        // must be rejected by both `from_storage` and `storage_secret`:
+        for feat in [ENCRYPTED, RESERVED, ENCRYPTED | 5] {
+            let poly = data_to_poly(&p.secret, p.birthday, feat);
+            let checksum = eval(&poly);
+            let mut flagged = s1;
+            let v1 = (u16::from(feat) << DATE_BITS) | p.birthday;
+            flagged[8..10].copy_from_slice(&v1.to_le_bytes());
+            let v2 = STORAGE_FOOTER | checksum;
+            flagged[30..32].copy_from_slice(&v2.to_le_bytes());
+            assert!(Polyseed::from_storage(&flagged).is_err());
+            assert!(Polyseed::storage_secret(&flagged).is_none());
         }
         let mut mask = Zeroizing::new([0u8; 32]);
         pbkdf2_into(b"password", b"POLYSEED mask\0\xff\xff", &mut mask);

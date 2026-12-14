@@ -150,6 +150,15 @@ pub fn check_bytes(bytes: &[u8]) -> String {
     })
 }
 
+/// SLIP-39 checks identify the recoverable key payload. Typed `poly` input
+/// arrives here as `polyseed_store`, as does explicitly supplied storage;
+/// fully validated unencrypted storage therefore uses its 19-byte secret,
+/// matching `polyseed encode`/`decode`. All other input uses the exact
+/// recovered bytes.
+pub fn slip39_check_bytes(bytes: &[u8]) -> String {
+    check_bytes(crate::polyseed::Polyseed::storage_secret(bytes).unwrap_or(bytes))
+}
+
 impl Key {
     pub fn kind(&self) -> Kind {
         match self {
@@ -596,6 +605,21 @@ mod tests {
         assert!(base64url_decode(b"Z").is_err());
         assert!(base64url_decode(b"Zg==").is_err());
         assert!(base64url_decode(b"+/8").is_err());
+    }
+
+    #[test]
+    fn slip39_check_uses_only_validated_polyseed_payload() {
+        let secret = [2u8; 19];
+        let p = crate::polyseed::Polyseed::new(&secret, 213, 5).unwrap();
+        let storage = p.to_storage();
+        assert_eq!(slip39_check_bytes(&storage[..]), check_bytes(&secret));
+
+        let mut malformed = storage.to_vec();
+        malformed[30] ^= 1;
+        assert_eq!(slip39_check_bytes(&malformed), check_bytes(&malformed));
+        let mut header_only = [0u8; 32];
+        header_only[..8].copy_from_slice(b"POLYSEED");
+        assert_eq!(slip39_check_bytes(&header_only), check_bytes(&header_only));
     }
 
     #[test]

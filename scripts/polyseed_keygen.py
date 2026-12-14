@@ -1,40 +1,58 @@
 #!/usr/bin/env python3
-"""Derive Polyseed's 32-byte key from hash hex and public metadata.
-
-Usage: polyseed_keygen.py HASH_HEX COIN_INDEX BIRTHDAY_INDEX FEATURES
-Example: polyseed_keygen.py dd76e7359a0ded37cd0ff0f3c829a5ae016733 0 1 0
-"""
+"""Prompt for a Polyseed secret and metadata, then derive its 32-byte key."""
 
 import argparse
+import getpass
 import hashlib
+import sys
 
 
-def bounded_int(maximum):
-    def parse(value):
-        try:
-            number = int(value, 0)
-        except ValueError as exc:
-            raise argparse.ArgumentTypeError("expected an integer") from exc
-        if not 0 <= number <= maximum:
-            raise argparse.ArgumentTypeError(f"must be in range 0..{maximum}")
-        return number
-    return parse
+def prompt_line(prompt):
+    print(prompt, end="", file=sys.stderr, flush=True)
+    line = sys.stdin.readline()
+    if not line:
+        raise EOFError
+    return line.rstrip("\r\n")
+
+
+def prompt_int(prompt, maximum, default=None):
+    raw = prompt_line(prompt).strip()
+    if not raw and default is not None:
+        return default
+    try:
+        value = int(raw, 0)
+    except ValueError:
+        sys.exit(f"error: expected an integer in 0..{maximum}")
+    if not 0 <= value <= maximum:
+        sys.exit(f"error: value must be in range 0..{maximum}")
+    return value
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("hash_hex", help="hash hex; at least 19 bytes are required")
-    parser.add_argument("coin", type=bounded_int(2047), help="coin index (Monero = 0)")
-    parser.add_argument("birthday", type=bounded_int(1023), help="birthday index")
-    parser.add_argument("features", type=bounded_int(7), help="user feature bits")
-    args = parser.parse_args()
+    parser.parse_args()
 
     try:
-        digest = bytes.fromhex(args.hash_hex)
+        if sys.stdin.isatty():
+            hash_hex = getpass.getpass("Hash hex (at least 19 bytes): ")
+        else:
+            hash_hex = prompt_line("Hash hex (at least 19 bytes): ")
+        birthday = prompt_int("Birthday index (0..1023): ", 1023)
+        coin = prompt_int("Coin index (0..2047) [0]: ", 2047, default=0)
+        features = prompt_int("User feature bits (0..7) [0]: ", 7, default=0)
+    except (EOFError, KeyboardInterrupt):
+        print(file=sys.stderr)
+        sys.exit(1)
+
+    cleaned = hash_hex.strip()
+    if cleaned.startswith(("0x", "0X")):
+        cleaned = cleaned[2:]
+    try:
+        digest = bytes.fromhex(cleaned)
     except ValueError:
-        parser.error("HASH_HEX must be valid hexadecimal")
+        sys.exit("error: hash hex must be valid hexadecimal")
     if len(digest) < 19:
-        parser.error("HASH_HEX must contain at least 19 bytes")
+        sys.exit("error: hash hex must contain at least 19 bytes")
 
     secret = bytearray(digest[:19])
     secret[18] &= 0x3F
@@ -43,9 +61,9 @@ def main():
     salt = bytearray(32)
     salt[:12] = b"POLYSEED key"
     salt[13:16] = b"\xff\xff\xff"
-    salt[16:20] = args.coin.to_bytes(4, "little")
-    salt[20:24] = args.birthday.to_bytes(4, "little")
-    salt[24:28] = args.features.to_bytes(4, "little")
+    salt[16:20] = coin.to_bytes(4, "little")
+    salt[20:24] = birthday.to_bytes(4, "little")
+    salt[24:28] = features.to_bytes(4, "little")
 
     key = hashlib.pbkdf2_hmac(
         "sha256", password, bytes(salt), 10_000, dklen=32

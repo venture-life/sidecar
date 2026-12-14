@@ -468,7 +468,32 @@ fn polyseed_sidecar() {
     bad[18] = 0x42;
     let bad_file = t.p("bad-poly.bin");
     std::fs::write(&bad_file, bad).unwrap();
-    let masked = run(&["polyseed", "encode", "--in", &bad_file, "--raw"], "");
+    // Bare 19-byte secrets (hex, base64url, or --raw binary) require an explicit `--birthday`:
+    for bare_no_bday in [
+        run(&["polyseed", "encode"], &format!("{raw_hex}\n")),
+        run(&["polyseed", "encode"], &format!("{want_b64}\n")),
+        run(&["polyseed", "encode", "--in", &raw_file, "--raw"], ""),
+    ] {
+        assert_eq!(code(&bare_no_bday), 2);
+        assert!(
+            stderr(&bare_no_bday)
+                .contains("bare 19-byte Polyseed secret has no birthday; pass --birthday WHEN"),
+            "{}",
+            stderr(&bare_no_bday)
+        );
+    }
+    let masked = run(
+        &[
+            "polyseed",
+            "encode",
+            "--in",
+            &bad_file,
+            "--raw",
+            "--birthday",
+            "now",
+        ],
+        "",
+    );
     assert_eq!(code(&masked), 0, "{}", stderr(&masked));
     assert!(
         stderr(&masked).contains("cleared the top two bits of byte 18"),
@@ -532,14 +557,49 @@ fn polyseed_sidecar() {
         "{}",
         stderr(&s39)
     );
+    assert!(
+        stderr(&s39).contains(&format!("check {poly_chk}")),
+        "{}",
+        stderr(&s39)
+    );
     let two_shares: String = String::from_utf8(s39.stdout)
         .unwrap()
         .lines()
         .take(2)
         .map(|l| format!("{l}\n"))
         .collect();
-    let combined_hex = String::from_utf8(run(&["slip39", "combine"], &two_shares).stdout).unwrap();
+    let combined = run(&["slip39", "combine", "--check", &poly_chk], &two_shares);
+    assert_eq!(code(&combined), 0, "{}", stderr(&combined));
+    assert!(
+        stderr(&combined).contains(&format!("check {poly_chk}")),
+        "{}",
+        stderr(&combined)
+    );
+    let combined_hex = String::from_utf8(combined.stdout).unwrap();
     assert_eq!(combined_hex.len(), 64);
+    let raw_storage_split = run(&["slip39", "split"], &combined_hex);
+    assert_eq!(
+        code(&raw_storage_split),
+        0,
+        "{}",
+        stderr(&raw_storage_split)
+    );
+    assert!(
+        stderr(&raw_storage_split).contains(&format!("check {poly_chk}")),
+        "{}",
+        stderr(&raw_storage_split)
+    );
+    let raw_storage_combined = run(
+        &["slip39", "combine", "--check", &poly_chk],
+        &String::from_utf8(raw_storage_split.stdout).unwrap(),
+    );
+    assert_eq!(
+        code(&raw_storage_combined),
+        0,
+        "{}",
+        stderr(&raw_storage_combined)
+    );
+    assert_eq!(raw_storage_combined.stdout, combined_hex.as_bytes());
     // `polyseed encode` restores the exact phrase (secret + birthday 213 + features 5) from the 32-byte storage hex:
     let e_from_s39 = run(
         &["polyseed", "encode", "--passphrase"],
@@ -576,6 +636,8 @@ fn polyseed_sidecar() {
             "--in",
             &raw_file,
             "--raw",
+            "--birthday",
+            "index:213",
             "--passphrase",
         ],
         &format!("{long_pp}\n{long_pp}\n"),
