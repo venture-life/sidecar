@@ -1060,3 +1060,263 @@ fn slip39_groups_and_passphrases() {
         );
     }
 }
+
+#[test]
+fn slip21_sidecar_and_polyseed_derivation() {
+    let t = Tmp::new("slip21");
+    let seed_hex = "000102030405060708090a0b0c0d0e0f";
+    let seed_bytes = sidecar::keys::import_bytes(seed_hex).unwrap();
+
+    // Official SLIP-0021 vector via CLI:
+    let enc_key = run(
+        &["slip21", "--path", "m/SLIP-0021/Master encryption key"],
+        &format!("{seed_hex}\n"),
+    );
+    assert_eq!(code(&enc_key), 0, "{}", stderr(&enc_key));
+    let want_enc_hex = "6e7738df0e1fa4ab22a5f54173cb20b0669b46c6d37dca2f53250fcfdafec57c";
+    assert_eq!(enc_key.stdout, format!("{want_enc_hex}\n").as_bytes());
+    let want_enc_bytes = sidecar::keys::import_bytes(want_enc_hex).unwrap();
+    let want_chk = sidecar::keys::check_bytes(&want_enc_bytes);
+    assert!(
+        stderr(&enc_key).contains(&format!(
+            "derived 32 bytes (256 bits) via SLIP-0021 at m/SLIP-0021/Master encryption key, check {want_chk}"
+        )),
+        "{}",
+        stderr(&enc_key)
+    );
+
+    // `--bytes`, `--b64`, `--binary -o`, `--in` and `--raw`:
+    let b19 = run(
+        &["slip21", "--path", "m/polyseed/0", "--bytes", "19", "--b64"],
+        &format!("{seed_hex}\n"),
+    );
+    assert_eq!(code(&b19), 0, "{}", stderr(&b19));
+    let full_p0 = sidecar::slip21::derive(
+        &seed_bytes,
+        &sidecar::slip21::Path::parse("m/polyseed/0").unwrap(),
+    )
+    .unwrap();
+    let want_b19 =
+        String::from_utf8(sidecar::keys::base64url_encode(&full_p0[..19]).to_vec()).unwrap();
+    assert_eq!(b19.stdout, format!("{want_b19}\n").as_bytes());
+
+    let raw_seed_file = t.p("master.bin");
+    std::fs::write(&raw_seed_file, [0x42u8; 128]).unwrap();
+    let bin_out = t.p("derived.bin");
+    let d128 = run(
+        &[
+            "slip21",
+            "--path",
+            r"m/team\/ops/key\\0",
+            "--in",
+            &raw_seed_file,
+            "--raw",
+            "--binary",
+            "-o",
+            &bin_out,
+        ],
+        "",
+    );
+    assert_eq!(code(&d128), 0, "{}", stderr(&d128));
+    let want_128 = sidecar::slip21::derive(
+        &[0x42u8; 128],
+        &sidecar::slip21::Path::parse(r"m/team\/ops/key\\0").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&bin_out).unwrap(), &want_128[..]);
+
+    // Accepts symmetric/seed typed keys (e.g. `blake2b:` from shroud), refuses `poly:` / `totp:` and 32 B `polyseed_store`:
+    let blake_b64 =
+        String::from_utf8(sidecar::keys::base64url_encode(&seed_bytes).to_vec()).unwrap();
+    let from_typed = run(
+        &["slip21", "--path", "m/SLIP-0021/Master encryption key"],
+        &format!("MASTER=blake2b:{blake_b64}\n"),
+    );
+    assert_eq!(code(&from_typed), 0, "{}", stderr(&from_typed));
+    assert_eq!(from_typed.stdout, format!("{want_enc_hex}\n").as_bytes());
+
+    let poly_leaf = sidecar::polyseed::Polyseed::new(&[5u8; 19], 213, 0).unwrap();
+    let poly_typed = String::from_utf8(
+        sidecar::keys::encode(&sidecar::keys::Typed {
+            noexport: false,
+            key: sidecar::keys::Key::Poly(poly_leaf),
+        })
+        .to_vec(),
+    )
+    .unwrap();
+    let reject_poly_typed = run(&["slip21", "--path", "m/0"], &format!("{poly_typed}\n"));
+    assert_eq!(code(&reject_poly_typed), 1);
+    assert!(
+        stderr(&reject_poly_typed).contains("leaf secret, not a SLIP-0021 master seed"),
+        "{}",
+        stderr(&reject_poly_typed)
+    );
+    let reject_totp_typed = run(
+        &["slip21", "--path", "m/0"],
+        "totp:sha1:6:30:JBSWY3DPEHPK3PXP\n",
+    );
+    assert_eq!(code(&reject_totp_typed), 1);
+
+    let poly_store = sidecar::polyseed::Polyseed::new(&[5u8; 19], 213, 0)
+        .unwrap()
+        .to_storage();
+    let poly_store_hex: String = poly_store.iter().map(|b| format!("{b:02x}")).collect();
+    for cmd in [
+        run(&["slip21", "--path", "m/0"], &format!("{poly_store_hex}\n")),
+        run(
+            &[
+                "polyseed",
+                "encode",
+                "--slip21",
+                "m/0",
+                "--birthday",
+                "2026-02",
+            ],
+            &format!("{poly_store_hex}\n"),
+        ),
+    ] {
+        assert_eq!(code(&cmd), 1);
+        assert!(
+            stderr(&cmd).contains("Polyseed storage record, not a SLIP-0021 master seed"),
+            "{}",
+            stderr(&cmd)
+        );
+    }
+
+    // Invalid paths, lengths, and flags fail cleanly:
+    for bad_path in ["m", "m/", "m//0", "m/0/", "0/1", r"m/a\nb", r"m/a\"] {
+        assert_eq!(
+            code(&run(&["slip21", "--path", bad_path], "")),
+            2,
+            "{bad_path}"
+        );
+    }
+    for bad_bytes in ["0", "15", "33", "016"] {
+        assert_eq!(
+            code(&run(&["slip21", "--path", "m/0", "--bytes", bad_bytes], "")),
+            2,
+            "{bad_bytes}"
+        );
+    }
+    assert_eq!(
+        code(&run(&["slip21", "--path", "m/0"], &"00".repeat(15))),
+        1
+    );
+    assert_eq!(
+        code(&run(&["slip21", "--path", "m/0"], &"00".repeat(129))),
+        1
+    );
+
+    // End-to-end SLIP-39 -> `polyseed encode --slip21` -> `polyseed decode`:
+    let s39 = run(
+        &["slip39", "split", "--split", "2/3"],
+        &format!("{seed_hex}\n"),
+    );
+    assert_eq!(code(&s39), 0, "{}", stderr(&s39));
+    let two_shares: String = String::from_utf8(s39.stdout)
+        .unwrap()
+        .lines()
+        .take(2)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let recovered = run(&["slip39", "combine"], &two_shares);
+    assert_eq!(code(&recovered), 0, "{}", stderr(&recovered));
+
+    // `--slip21` requires explicit `--birthday`, conflicts with `--random`/`--dice`, and emits no warning:
+    assert_eq!(
+        code(&run(
+            &["polyseed", "encode", "--slip21", "m/polyseed/0"],
+            &String::from_utf8_lossy(&recovered.stdout),
+        )),
+        2
+    );
+    assert_eq!(
+        code(&run(
+            &[
+                "polyseed",
+                "encode",
+                "--slip21",
+                "m/polyseed/0",
+                "--random",
+                "--birthday",
+                "now",
+            ],
+            "",
+        )),
+        2
+    );
+    assert_eq!(
+        code(&run(
+            &[
+                "polyseed",
+                "encode",
+                "--slip21",
+                "m/polyseed/0",
+                "--dice",
+                "--birthday",
+                "now",
+            ],
+            "",
+        )),
+        2
+    );
+
+    // Pick a path whose byte 18 has nonzero top two bits (`full_p0[18]` or search one) to prove
+    // `--slip21` canonicalizes cleanly without printing the bare-secret warning:
+    let mut noncanon_path = None;
+    for i in 0..32 {
+        let p_str = format!("m/polyseed/{i}");
+        let k =
+            sidecar::slip21::derive(&seed_bytes, &sidecar::slip21::Path::parse(&p_str).unwrap())
+                .unwrap();
+        if k[18] & 0xc0 != 0 {
+            noncanon_path = Some((p_str, k));
+            break;
+        }
+    }
+    let (chosen_path, chosen_key) = noncanon_path.expect("found path with top bits set");
+    let poly_from_s21 = run(
+        &[
+            "polyseed",
+            "encode",
+            "--slip21",
+            &chosen_path,
+            "--birthday",
+            "2026-02",
+            "--features",
+            "3",
+        ],
+        &String::from_utf8_lossy(&recovered.stdout),
+    );
+    assert_eq!(code(&poly_from_s21), 0, "{}", stderr(&poly_from_s21));
+    assert!(
+        !stderr(&poly_from_s21).contains("warning"),
+        "{}",
+        stderr(&poly_from_s21)
+    );
+    let mut want_secret = [0u8; 19];
+    want_secret.copy_from_slice(&chosen_key[..19]);
+    want_secret[18] &= 0x3f;
+    let want_poly_chk = sidecar::keys::check_bytes(&want_secret);
+    assert!(
+        stderr(&poly_from_s21).contains(&format!(
+            "derived Polyseed, coin monero, language English, birthday 51 (2026-02), features 3, encrypted false, check {want_poly_chk}"
+        )),
+        "{}",
+        stderr(&poly_from_s21)
+    );
+    let dec = run(
+        &[
+            "polyseed",
+            "decode",
+            "--format",
+            "hex",
+            "--check",
+            &want_poly_chk,
+        ],
+        &String::from_utf8(poly_from_s21.stdout).unwrap(),
+    );
+    assert_eq!(code(&dec), 0, "{}", stderr(&dec));
+    let want_secret_hex: String = want_secret.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(dec.stdout, format!("{want_secret_hex}\n").as_bytes());
+}

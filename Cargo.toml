@@ -3,10 +3,10 @@ name = "sidecar"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
-description = "Standalone SLIP-39 and Polyseed secret/mnemonic tool"
+description = "Standalone SLIP-39, SLIP-0021 and Polyseed secret/mnemonic tool"
 license = "MIT"
 readme = "README.md"
-keywords = ["slip39", "polyseed", "monero", "mnemonic", "backup"]
+keywords = ["slip39", "slip21", "polyseed", "monero", "mnemonic"]
 categories = ["cryptography", "command-line-utilities"]
 
 [dependencies]

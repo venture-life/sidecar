@@ -1,0 +1,225 @@
+# Usage & Recovery Guide
+
+`sidecar` provides three composable, offline primitives:
+
+- `sidecar slip39 split|combine` — Shamir secret sharing into mnemonic shares (`16..=128` B even-length secrets).
+- `sidecar slip21 --path m/...` — Curve-agnostic hierarchical symmetric key / seed derivation (`SLIP-0021`, `HMAC-SHA512`).
+- `sidecar polyseed encode|decode` — 16-word Polyseed mnemonics, passphrase masking, `polyseed_keygen` derivation, and Monero keys/addresses.
+
+Secrets are never passed on `argv`; every command prompts with echo disabled on a terminal or reads from a pipe / `--in FILE`.
+
+---
+
+## Common Workflows
+
+### 1. Hierarchical Master Seed $\rightarrow$ Multiple Polyseed Wallets & Keys (`SLIP-39` + `SLIP-0021`)
+
+Store a single high-entropy master seed (e.g. 32 bytes / 256 bits) as threshold SLIP-39 paper shares, then deterministically derive independent Polyseed wallets and 32-byte keys by path. Compromising any derived leaf key or Polyseed wallet reveals nothing about sibling paths or the master seed.
+
+Create and split a fresh 32-byte master seed:
+
+```sh
+head -c 32 /dev/urandom | sidecar slip39 split --raw --split 2/3 --passphrase -o master.shares
+```
+
+Record the printed `check XXXX` alongside the shares, plus the public metadata for each derived child (for Polyseed: its SLIP-0021 path, `--birthday YYYY-MM`, and any non-zero `--features`).
+
+Derive Polyseed wallet #0 and #1 directly from the shares without writing the master seed to disk:
+
+```sh
+sidecar slip39 combine --passphrase --check a1b2 \
+  | sidecar polyseed encode --slip21 m/polyseed/0 --birthday 2026-04
+
+sidecar slip39 combine --passphrase --check a1b2 \
+  | sidecar polyseed encode --slip21 m/polyseed/1 --birthday 2026-04 --coin wownero
+```
+
+Derive 32-byte symmetric keys or Ed25519 signing seeds from the same master backup:
+
+```sh
+sidecar slip39 combine --passphrase --check a1b2 \
+  | sidecar slip21 --path m/ssh/laptop -o laptop_seed.hex
+```
+
+If an application needs more than 32 bytes (for example, a 64-byte key or a 57-byte Ed448 seed), derive two sibling leaves (such as `m/app/key_A` and `m/app/key_B`) and concatenate their outputs.
+
+### 2. Subtree Delegation
+
+Because every SLIP-0021 output key is a uniform 32-byte secret separated from its parent's chaining key, you can hand a team, device, or vault its own 32-byte sub-master seed derived at a prefix path (e.g. `m/ops`), and split or store that sub-master independently:
+
+```sh
+sidecar slip21 --path m/ops | sidecar slip39 split --split 2/3 -o ops.shares
+```
+
+### 3. Backing Up an Existing Polyseed Phrase into SLIP-39 Shares
+
+#### Option A: Verify passphrase & store unencrypted `polyseed_store` inside SLIP-39 (recommended when using a SLIP-39 passphrase)
+
+```sh
+sidecar polyseed decode --passphrase --check c3d4 \
+  | sidecar slip39 split --split 2/3 --passphrase
+```
+
+Both `polyseed decode` and `slip39 split` display the same `check c3d4` (first 4 hex digits of `SHA-256` of the 19-byte unencrypted Polyseed secret).
+
+Recover back to the 16-word phrase:
+
+```sh
+sidecar slip39 combine --passphrase --check c3d4 \
+  | sidecar polyseed encode --passphrase
+```
+
+#### Option B: Preserve Polyseed's own passphrase encryption (`--no-decrypt`)
+
+To split or translate a passphrase-protected Polyseed phrase without entering or exposing its Polyseed passphrase:
+
+```sh
+# Split into SLIP-39 shares while keeping the Polyseed payload encrypted:
+sidecar polyseed decode --no-decrypt \
+  | sidecar slip39 split --split 2/3
+
+# Recover the exact original encrypted 16-word phrase:
+sidecar slip39 combine --check e5f6 \
+  | sidecar polyseed encode
+```
+
+Notes on `--no-decrypt`:
+
+- `--no-decrypt` only permits self-describing formats (`poly`, `storage`, `storage-binary`) so the `ENCRYPTED` flag is never separated from the ciphertext.
+- No Polyseed `check` is printed on `--no-decrypt` or when re-encoding an encrypted payload (Polyseed's seed check is defined only over the unencrypted 19-byte secret). SLIP-39's `check e5f6` covers the exact 32-byte `polyseed_store` blob instead.
+- You can also translate an encrypted Monero phrase to another language or coin without decrypting:
+  ```sh
+  sidecar polyseed encode --language es --coin aeon
+  ```
+
+### 4. Inspecting Wallet Keys and Offline Monero Addresses
+
+```sh
+# 32-byte polyseed_keygen PBKDF2-SHA256 output:
+sidecar polyseed decode --format key
+
+# Monero private spend key (reduced mod l) and private view key:
+sidecar polyseed decode --format spendkey
+sidecar polyseed decode --format viewkey
+
+# Offline Monero mainnet primary address (0,0 -> 4...) and subaddress (0,1 -> 8...):
+sidecar polyseed decode --format address
+sidecar polyseed decode --format address --index 0,1
+```
+
+---
+
+## SLIP-0021 Path Rules
+
+- Paths must start with `m/` followed by at least one non-empty UTF-8 label (e.g. `m/polyseed/0`, `m/SLIP-0021/Master encryption key`).
+- `/` separates labels; empty segments (`m/`, `m//a`, `m/a/`) and ASCII control characters (`0x00..=0x1f`, `0x7f`) are rejected.
+- Literal `/` and `\` inside a label are escaped as `\/` and `\\` (remember shell quoting when passing backslashes on the command line).
+- Master seeds must be `16..=128` bytes. Leaf `poly` / `totp` typed keys and 32-byte `polyseed_store` records are refused as master seeds to prevent accidentally feeding a leaf wallet record where a master seed was expected.
+
+---
+
+## Check Values (`check XXXX`)
+
+`check XXXX` is the first 2 bytes (4 lowercase hex digits) of `SHA-256` of the secret payload:
+
+| Command / Payload | Bytes hashed for `check XXXX` |
+|---|---|
+| `polyseed encode` / `decode` (unencrypted or decrypted) | 19-byte canonical unencrypted Polyseed secret |
+| `polyseed encode` / `decode --no-decrypt` (still encrypted) | *(omitted — plaintext secret is not present)* |
+| `slip39 split` / `combine` on unencrypted `poly` or `polyseed_store` | 19-byte canonical unencrypted Polyseed secret |
+| `slip39 split` / `combine` on encrypted `polyseed_store` or other secrets | Exact bytes split / recovered (`16..=128` B) |
+| `slip21 --path m/... [--bytes N]` | Exact `N` output bytes (`16..=32` B) |
+
+---
+
+## Emergency Recovery Without `sidecar`
+
+Every primitive in `sidecar` follows open specifications and standard cryptographic primitives (`HMAC-SHA512`, `PBKDF2-HMAC-SHA256`, `SHA-256`) and can be reproduced with Python 3's standard library alone (plus `shamir-mnemonic` for SLIP-39 shares or any Polyseed-compatible wallet).
+
+### 1. Recovering SLIP-39 Shares
+
+Use SatoshiLabs' reference implementation (`pip install shamir-mnemonic` or the `trezor/python-shamir-mnemonic` repository):
+
+```sh
+shamir recover
+```
+
+This outputs the hex master secret (either your `16..=128` B master seed, or a 32-byte `polyseed_store` blob starting with `504f4c5953454544`, ASCII `"POLYSEED"`).
+
+### 2. Reproducing `SLIP-0021` Key & Polyseed Secret Derivation (Python 3 stdlib)
+
+Given the hex master seed `MASTER_HEX` and path labels (e.g. `["polyseed", "0"]` for `m/polyseed/0`):
+
+```python
+import hashlib, hmac
+
+master_seed = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+labels = ["polyseed", "0"]  # path: m/polyseed/0
+
+# SLIP-0021 master node & child steps:
+node = hmac.new(b"Symmetric key seed", master_seed, hashlib.sha512).digest()
+for label in labels:
+    node = hmac.new(node[:32], b"\x00" + label.encode("utf-8"), hashlib.sha512).digest()
+
+# 32-byte SLIP-0021 output key (matches `sidecar slip21 --path m/polyseed/0`):
+derived_key_32 = node[32:64]
+print("SLIP-0021 key (32 B):", derived_key_32.hex())
+print("SLIP-0021 check:     ", hashlib.sha256(derived_key_32).hexdigest()[:4])
+
+# Canonical 150-bit Polyseed secret (matches `sidecar polyseed encode --slip21 m/polyseed/0`):
+polyseed_secret = derived_key_32[:18] + bytes([derived_key_32[18] & 0x3F])
+print("Polyseed secret:     ", polyseed_secret.hex())
+print("Polyseed check:      ", hashlib.sha256(polyseed_secret).hexdigest()[:4])
+```
+
+### 3. Reproducing Polyseed Dice Derivation (Python 3 stdlib)
+
+```python
+import hashlib
+
+rolls = b"111111111111111111111111111111111111111111111111111111111111"  # >= 60 digits in '1'..'6'
+digest = hashlib.sha256(b"sidecar-polyseed-dice-v1\0" + rolls).digest()
+polyseed_secret = digest[:18] + bytes([digest[18] & 0x3F])
+print("Polyseed secret:", polyseed_secret.hex())
+print("Polyseed check: ", hashlib.sha256(polyseed_secret).hexdigest()[:4])
+```
+
+### 4. Deriving the 32-byte Wallet Root Key (`polyseed_keygen`) Without a Polyseed Library
+
+Once you have the 19-byte unencrypted `polyseed_secret` (from SLIP-0021, dice, or bytes `10..29` of an unencrypted 32-byte `polyseed_store` record), plus `coin` (`0` = Monero), `birthday` index (`0..1023`, where `2021-11` is `0` and each calendar month increments by `1`: `(year - 2021) * 12 + (month - 11)`), and user `features` (`0..7`), you can run `scripts/polyseed_keygen.py` or this standalone snippet:
+
+```python
+import hashlib
+
+# Unmask first if the 19-byte payload is still Polyseed-passphrase-encrypted:
+# import unicodedata
+# mask = hashlib.pbkdf2_hmac(
+#     "sha256",
+#     unicodedata.normalize("NFKD", passphrase).encode("utf-8"),
+#     b"POLYSEED mask\0\xff\xff",
+#     10_000,
+#     dklen=32,
+# )
+# polyseed_secret = bytes(a ^ b for a, b in zip(encrypted_secret, mask[:19]))
+# polyseed_secret = polyseed_secret[:18] + bytes([polyseed_secret[18] & 0x3F])
+
+coin = 0          # Monero = 0, Aeon = 1, Wownero = 2, Beldex = 3
+birthday = 51     # e.g. 2026-02 -> (2026 - 2021) * 12 + (2 - 11) = 51
+features = 0      # user features 0..7
+
+password = polyseed_secret.ljust(32, b"\0")
+salt = (
+    b"POLYSEED key\0\xff\xff\xff"
+    + coin.to_bytes(4, "little")
+    + birthday.to_bytes(4, "little")
+    + features.to_bytes(4, "little")
+    + b"\0\0\0\0"
+)
+wallet_key = hashlib.pbkdf2_hmac("sha256", password, salt, 10_000, dklen=32)
+print("polyseed_keygen (32 B):", wallet_key.hex())
+
+# Monero private spend key = wallet_key reduced mod Ed25519 group order l:
+L = 2**252 + 27742317777372353535851937790883648493
+spend_key = (int.from_bytes(wallet_key, "little") % L).to_bytes(32, "little")
+print("Monero spendkey (32 B):", spend_key.hex())
+```

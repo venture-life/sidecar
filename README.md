@@ -1,13 +1,14 @@
 # sidecar
 
-`sidecar` provides two standalone paper-backup CLI primitives designed to sit alongside wallets and other secret-management tools:
+`sidecar` provides three standalone paper-backup and key-derivation CLI primitives designed to sit alongside wallets and other secret-management tools:
 
 ```text
-sidecar slip39 split|combine
+sidecar slip39   split|combine
+sidecar slip21   --path m/...
 sidecar polyseed encode|decode
 ```
 
-It implements SLIP-39 and Polyseed directly in Rust and includes compatibility and differential reference tests.
+It implements SLIP-39, SLIP-0021, and Polyseed directly in Rust and includes compatibility and differential reference tests. Detailed workflows and standalone recovery instructions are in [USAGE.md](USAGE.md).
 
 ## Build
 
@@ -24,11 +25,12 @@ Encode bare entropy, typed `poly` records, official `polyseed_store` data, or a 
 sidecar polyseed encode
 sidecar polyseed encode --random --passphrase
 sidecar polyseed encode --dice --birthday 2026-02
+sidecar polyseed encode --slip21 m/polyseed/0 --birthday 2026-02
 sidecar polyseed encode --in secret.bin --raw --birthday index:213 --features 0
 sidecar polyseed encode --coin wownero --language pt
 ```
 
-Typed `poly` records, `polyseed_store` payloads, and Monero phrases carry their own birthday and features; when passphrase-encrypted, `polyseed encode` (without `--passphrase`) preserves the encrypted payload directly across formats, languages, or coins. Bare 19-byte secrets require an explicit `--birthday` (such as `--birthday now`).
+Typed `poly` records, `polyseed_store` payloads, and Monero phrases carry their own birthday and features; when passphrase-encrypted, `polyseed encode` (without `--passphrase`) preserves the encrypted payload directly across formats, languages, or coins. Bare 19-byte secrets and `--slip21` derivations require an explicit `--birthday` (such as `--birthday now` or `--birthday YYYY-MM`).
 
 Dice derivation uses a versioned, binary domain tag:
 
@@ -88,6 +90,19 @@ sidecar slip39 combine --binary -o seed.bin
 
 SLIP-39 secrets must have an even length from 16 through 128 bytes. For unencrypted typed `poly` input and any valid unencrypted 32-byte `polyseed_store` payload, `slip39 split` and `slip39 combine --check` use the same check as `polyseed encode` and `polyseed decode`: SHA-256 over the 19-byte Polyseed secret, not its storage metadata. Encrypted `polyseed_store` payloads and all other inputs hash the exact bytes split or recovered. Re-encoding the same unencrypted 19-byte secret with a different birthday or features therefore keeps the same check.
 
+## SLIP-0021
+
+Derive curve-agnostic hierarchical symmetric keys or child seeds (`16..=32` bytes, default `32`) from a `16..=128`-byte master seed (`HMAC-SHA512`, key `"Symmetric key seed"`, `0x00 || label` per step):
+
+```sh
+sidecar slip21 --path m/ssh/laptop
+sidecar slip39 combine | sidecar slip21 --path "m/SLIP-0021/Master encryption key"
+sidecar slip21 --path m/subroot --b64
+sidecar slip21 --path m/vault/0 --bytes 19 --binary -o secret.bin
+```
+
+Master seeds can be hex, base64/base64url, symmetric/seed typed keys (`blake2b`, `hmac`, `ed25519`), or `--raw` bytes. Leaf `poly`/`totp` typed keys and 32-byte `polyseed_store` blobs are refused as master seeds. Literal `/` and `\` inside a label are escaped as `\/` and `\\`. See [USAGE.md](USAGE.md) for hierarchical workflows and standalone Python recovery.
+
 ## Secret handling
 
 The CLI includes memory- and terminal-hygiene measures:
@@ -117,11 +132,11 @@ Issues can be filed directly in Sidecar's GitHub issue tracker. Vulnerabilities 
 cargo test --release
 ```
 
-The suite includes the 45 official SLIP-39 vectors, Polyseed unit/reference vectors, and CLI roundtrips. Differential C-reference tests skip cleanly when their adjacent source checkouts or a C compiler are unavailable.
+The suite includes the 45 official SLIP-39 vectors, the official SLIP-0021 vectors, Polyseed unit/reference vectors, and CLI roundtrips. Differential C-reference tests skip cleanly when their adjacent source checkouts or a C compiler are unavailable.
 
 ## Credits
 
-SLIP-0039 is by SatoshiLabs. The bundled wordlist and official test vectors come from `trezor/python-shamir-mnemonic` (MIT, Copyright 2019 SatoshiLabs).
+SLIP-0039 and SLIP-0021 are by SatoshiLabs. The bundled SLIP-39 wordlist and official test vectors come from `trezor/python-shamir-mnemonic` (MIT, Copyright 2019 SatoshiLabs).
 
 Polyseed is by Tevador (Apache 2.0), with BIP-39-derived wordlists (MIT). See `NOTICE` and `src/wordlist/polyseed/NOTICE`.
 

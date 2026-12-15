@@ -464,6 +464,32 @@ pub fn secret_bytes(input: &str) -> Result<Zeroizing<Vec<u8>>, ParseError> {
     import_bytes(trimmed)
 }
 
+/// Extract master seed bytes for SLIP-0021 derivation: accepts bare hex /
+/// base64 / base64url as in [`import_bytes`], or a symmetric/seed typed key
+/// (`blake2b:…`, `hmac:…`, `ed25519:…`, optionally preceded by `[export ]NAME=`).
+/// `poly` and `totp` typed keys are refused as master seeds.
+pub fn master_seed_bytes(input: &str) -> Result<Zeroizing<Vec<u8>>, ParseError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return err("empty master seed");
+    }
+    if let Some((kind, val)) = strip_typed_env(trimmed) {
+        if matches!(kind, Kind::Poly | Kind::Totp) {
+            return err(format!(
+                "typed `{}` record is a leaf secret, not a SLIP-0021 master seed",
+                kind.name()
+            ));
+        }
+        let t = parse(val.as_bytes())?;
+        return Ok(match t.key {
+            Key::Hmac { key, .. } | Key::Blake2b { key } => key,
+            Key::Ed25519 { seed } => Zeroizing::new(seed[..].to_vec()),
+            Key::Totp { .. } | Key::Poly(_) => unreachable!(),
+        });
+    }
+    import_bytes(trimmed)
+}
+
 /// Canonical decimal without sign or leading zeros (`u32`).
 pub fn decimal(s: &[u8]) -> Option<u32> {
     if s.is_empty()
@@ -724,8 +750,17 @@ mod tests {
             format!("totp:sha1:6:30:{secret}"),
             format!("hmac:sha256:{secret}"),
             format!("ed25519:{secret}"),
+            format!("poly:213:0:{secret}"),
         ] {
             let e = parse(v.as_bytes()).err().expect("must fail").0;
+            assert!(!e.contains("ZZZZ"), "{e}");
+        }
+        for v in [
+            secret.to_owned(),
+            format!("MASTER=blake2b:{secret}"),
+            format!("LEAF=poly:213:0:{secret}"),
+        ] {
+            let e = master_seed_bytes(&v).expect_err("must fail").0;
             assert!(!e.contains("ZZZZ"), "{e}");
         }
     }

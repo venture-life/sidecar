@@ -550,10 +550,10 @@ impl Polyseed {
         })
     }
 
-    /// Validate a 32-byte `polyseed_load` binary blob (header, canonical secret
-    /// bits, footer, GF(2048) checksum, and non-reserved feature flags),
-    /// returning `(secret, birthday, features)`.
-    fn validate_storage_any(storage: &[u8]) -> Res<(&[u8; SECRET_LEN], u16, u8)> {
+    /// Validate the structural 32-byte `polyseed_store` layout (header,
+    /// canonical secret bits, footer, and GF(2048) checksum), independently
+    /// of feature flags (`ENCRYPTED` / `RESERVED`).
+    fn validate_storage_structure(storage: &[u8]) -> Res<(&[u8; SECRET_LEN], u16, u8)> {
         if storage.len() != STORAGE_LEN {
             return Err(format!("Polyseed storage must be {STORAGE_LEN} bytes"));
         }
@@ -589,11 +589,25 @@ impl Polyseed {
             if eval(&poly) != 0 {
                 return Err("Polyseed 32-byte storage checksum mismatch".into());
             }
-            if features & RESERVED != 0 {
-                return Err("Polyseed storage uses the reserved KDF feature".into());
-            }
             Ok((secret, birthday, features))
         })
+    }
+
+    /// True if `storage` is a structurally valid 32-byte `polyseed_store`
+    /// record (regardless of `ENCRYPTED` or `RESERVED` feature bits).
+    pub fn is_valid_storage(storage: &[u8]) -> bool {
+        Self::validate_storage_structure(storage).is_ok()
+    }
+
+    /// Validate a 32-byte `polyseed_load` binary blob (header, canonical secret
+    /// bits, footer, GF(2048) checksum, and non-reserved feature flags),
+    /// returning `(secret, birthday, features)`.
+    fn validate_storage_any(storage: &[u8]) -> Res<(&[u8; SECRET_LEN], u16, u8)> {
+        let (secret, birthday, features) = Self::validate_storage_structure(storage)?;
+        if features & RESERVED != 0 {
+            return Err("Polyseed storage uses the reserved KDF feature".into());
+        }
+        Ok((secret, birthday, features))
     }
 
     /// Load a 32-byte unencrypted or passphrase-encrypted `polyseed_load`

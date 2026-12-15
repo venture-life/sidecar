@@ -1,4 +1,4 @@
-//! sidecar — standalone SLIP-39 and Polyseed secret/mnemonic tool.
+//! sidecar — standalone SLIP-39, SLIP-0021 and Polyseed secret/mnemonic tool.
 
 #[cfg(not(unix))]
 compile_error!("sidecar's CLI requires a Unix platform");
@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 #[derive(Parser)]
 #[command(
     version,
-    about = "sidecar — standalone SLIP-39 and Polyseed tools",
+    about = "sidecar — standalone SLIP-39, SLIP-0021 and Polyseed tools",
     after_help = "Secrets are prompted or read from stdin/files, never argv."
 )]
 struct Cli {
@@ -28,9 +28,47 @@ enum Cmd {
     /// Standalone SLIP-39 secret <-> word-share converter
     #[command(subcommand)]
     Slip39(Slip39Cmd),
+    /// Derive a symmetric key or seed from a master seed via SLIP-0021
+    Slip21(Slip21Args),
     /// Standalone Polyseed secret <-> 16-word phrase converter
     #[command(subcommand)]
     Polyseed(PolyseedCmd),
+}
+
+#[derive(clap::Args)]
+#[command(
+    override_usage = "sidecar slip21 --path <PATH> [OPTIONS]",
+    after_help = "Implements SLIP-0021 (HMAC-SHA512, key \"Symmetric key seed\", 0x00 || label).\n\
+    Accepts a 16..=128 B master seed (hex, base64/base64url, symmetric/seed typed key, or --raw).\n\
+    32-byte Polyseed storage records and poly/totp typed keys are refused as master seeds.\n\
+    Escape literal '/' or '\\' inside a label as '\\/' and '\\\\'.\n\n\
+    Examples:\n  \
+    sidecar slip39 combine | sidecar slip21 --path m/ssh/laptop\n  \
+    sidecar slip21 --path \"m/SLIP-0021/Master encryption key\"\n  \
+    sidecar slip21 --path m/subroot -o subroot.hex"
+)]
+struct Slip21Args {
+    /// Hierarchical path `m/label1/label2/...` (at least one label; `\/` and `\\` escaped)
+    #[arg(long, value_parser = sidecar::slip21::Path::parse, value_name = "PATH")]
+    path: sidecar::slip21::Path,
+    /// Output length in bytes, 16..=32 (default 32)
+    #[arg(long, value_parser = parse_slip21_bytes, default_value_t = 32, value_name = "N")]
+    bytes: usize,
+    /// Output base64url (no padding) instead of lowercase hex
+    #[arg(long, conflicts_with = "binary")]
+    b64: bool,
+    /// Output raw derived bytes (not to a terminal)
+    #[arg(long)]
+    binary: bool,
+    /// Read the master seed from this file instead of prompting / stdin
+    #[arg(long = "in", value_name = "FILE")]
+    input: Option<PathBuf>,
+    /// Treat the input (stdin or `--in FILE`) as exact raw master-seed bytes
+    #[arg(long)]
+    raw: bool,
+    /// Write the derived key here instead of stdout (created 0600; refuses to overwrite)
+    #[arg(short, long)]
+    out: Option<PathBuf>,
 }
 
 /// `sidecar slip39 …`: standalone SLIP-39 secret <-> word-share sidecar.
@@ -116,10 +154,11 @@ enum PolyseedCmd {
             bare 19-byte secret as hex/base64/base64url (or raw with --raw);\n  \
             nonzero top two bits of byte 18 are cleared with a warning\n  \
             --random generates a fresh secret instead of reading input\n  \
-            --dice hashes 60 or more six-sided-dice rolls into a secret\n\n\
+            --dice hashes 60 or more six-sided-dice rolls into a secret\n  \
+            --slip21 m/... derives a secret from a 16..=128 B master seed via SLIP-0021\n\n\
             Phrase, typed and storage inputs carry their own birthday/features;\n\
-            --birthday/--features apply only to bare secrets, --random and --dice.\n\
-            Bare 19-byte secrets require an explicit --birthday (e.g. --birthday now);\n\
+            --birthday/--features apply only to bare secrets, --slip21, --random and --dice.\n\
+            Bare 19-byte secrets and --slip21 require an explicit --birthday (e.g. --birthday now);\n\
             --random and --dice default to --birthday now."
     )]
     Encode {
@@ -129,15 +168,18 @@ enum PolyseedCmd {
         /// Mnemonic language (English/en, jp/ja, ko, es, fr, it, cs, pt, zh_s, zh_t)
         #[arg(long, default_value = "english", value_parser = sidecar::polyseed::Language::parse)]
         language: sidecar::polyseed::Language,
-        /// Birthday (`now`, `YYYY-MM`, `YYYY-MM-DD` or `index:N`; required for bare 19 B, default now for --random/--dice)
+        /// Birthday (`now`, `YYYY-MM`, `YYYY-MM-DD` or `index:N`; required for bare 19 B and --slip21, default now for --random/--dice)
         #[arg(long, value_name = "WHEN")]
         birthday: Option<String>,
-        /// Bare entropy: user feature bits, 0..7 (default 0)
+        /// Bare/derived entropy: user feature bits, 0..7 (default 0)
         #[arg(long, value_parser = parse_poly_features, value_name = "N")]
         features: Option<u8>,
         /// Encrypt the phrase with a prompted Polyseed passphrase (typed twice)
         #[arg(long)]
         passphrase: bool,
+        /// Derive the 150-bit secret from a 16..=128 B master seed via SLIP-0021 at PATH (`m/...`)
+        #[arg(long, value_parser = sidecar::slip21::Path::parse, value_name = "PATH", conflicts_with_all = ["random", "dice"])]
+        slip21: Option<sidecar::slip21::Path>,
         /// Generate a fresh random 150-bit Polyseed secret (no stdin / --in)
         #[arg(long, conflicts_with_all = ["input", "raw"])]
         random: bool,
@@ -237,6 +279,19 @@ fn parse_check_hex(s: &str) -> Result<String, String> {
     } else {
         Err("check value must be 4 hex digits (e.g. a1b2)".into())
     }
+}
+
+fn parse_slip21_bytes(s: &str) -> Result<usize, String> {
+    sidecar::keys::decimal(s.as_bytes())
+        .map(|n| n as usize)
+        .filter(|n| (sidecar::slip21::MIN_DERIVED_BYTES..=sidecar::slip21::KEY_LEN).contains(n))
+        .ok_or_else(|| {
+            format!(
+                "SLIP-0021 output length must be {}..={} bytes (no leading zeros)",
+                sidecar::slip21::MIN_DERIVED_BYTES,
+                sidecar::slip21::KEY_LEN
+            )
+        })
 }
 
 fn parse_poly_features(s: &str) -> Result<u8, String> {
@@ -1080,6 +1135,7 @@ fn fail(e: Error) -> ! {
 fn run() -> Result<i32, Error> {
     match Cli::parse().cmd {
         Cmd::Slip39(sc) => slip39_cmd(sc),
+        Cmd::Slip21(args) => slip21_cmd(args),
         Cmd::Polyseed(sc) => polyseed_cmd(sc),
     }
 }
@@ -1325,6 +1381,155 @@ fn slip39_cmd(sc: Slip39Cmd) -> Result<i32, Error> {
     }
 }
 
+/// Read and validate a SLIP-0021 master seed (`16..=128` bytes, rejecting
+/// 32-byte Polyseed storage records and `poly`/`totp` typed keys).
+fn read_slip21_master_seed(input: Option<&Path>, raw: bool) -> Result<Zeroizing<Vec<u8>>, Error> {
+    use sidecar::slip21::{MAX_MASTER_SEED, MIN_MASTER_SEED};
+    let validate_bytes = |bytes: Zeroizing<Vec<u8>>| -> Result<Zeroizing<Vec<u8>>, String> {
+        if !(MIN_MASTER_SEED..=MAX_MASTER_SEED).contains(&bytes.len()) {
+            return Err(format!(
+                "master seed is {} bytes; SLIP-0021 requires {MIN_MASTER_SEED}..={MAX_MASTER_SEED} bytes",
+                bytes.len()
+            ));
+        }
+        if bytes.len() == sidecar::polyseed::STORAGE_LEN
+            && sidecar::polyseed::Polyseed::is_valid_storage(&bytes)
+        {
+            return Err(
+                "32-byte input is a Polyseed storage record, not a SLIP-0021 master seed".into(),
+            );
+        }
+        Ok(bytes)
+    };
+    if raw {
+        let bytes = match input {
+            Some(p) => {
+                let f = fs::File::open(p)
+                    .map_err(|e| Error::Msg(format!("cannot read '{}': {e}", p.display())))?;
+                read_secret_bounded(&f, MAX_MASTER_SEED)
+                    .map_err(|e| Error::Msg(format!("cannot read '{}': {e}", p.display())))?
+            }
+            None => {
+                use std::os::fd::FromRawFd;
+                let stdin = std::mem::ManuallyDrop::new(unsafe {
+                    fs::File::from_raw_fd(libc::STDIN_FILENO)
+                });
+                read_secret_bounded(&*stdin, MAX_MASTER_SEED).map_err(Error::Io)?
+            }
+        };
+        if bytes.len() > MAX_MASTER_SEED {
+            return Err(Error::Msg(format!(
+                "master seed exceeds {MAX_MASTER_SEED} bytes (SLIP-0021 requires {MIN_MASTER_SEED}..={MAX_MASTER_SEED} bytes)"
+            )));
+        }
+        validate_bytes(bytes).map_err(Error::Msg)
+    } else if let Some(p) = input {
+        let f = fs::File::open(p)
+            .map_err(|e| Error::Msg(format!("cannot read '{}': {e}", p.display())))?;
+        let raw_text = read_secret_bounded(&f, 4096)
+            .map_err(|e| Error::Msg(format!("cannot read '{}': {e}", p.display())))?;
+        if raw_text.len() > 4096 {
+            return Err(Error::Msg(format!(
+                "'{}' is too large for an encoded master seed",
+                p.display()
+            )));
+        }
+        let text = std::str::from_utf8(&raw_text).map_err(|_| {
+            Error::Msg(format!(
+                "'{}' is not UTF-8 (use --raw for binary files)",
+                p.display()
+            ))
+        })?;
+        let bytes = sidecar::keys::master_seed_bytes(text)
+            .map_err(|e| Error::Msg(format!("master seed: {}", e.0)))?;
+        validate_bytes(bytes).map_err(Error::Msg)
+    } else if stdin_tty() {
+        loop {
+            let s = prompt_secret("SLIP-0021 master seed: ").map_err(Error::Io)?;
+            if let Err(m) =
+                check_typable(&s, "master seed").and_then(|_| check_size(s.as_bytes(), 4096))
+            {
+                retry_or_fail(true, &m).map_err(Error::Io)?;
+                continue;
+            }
+            match sidecar::keys::master_seed_bytes(&s)
+                .map_err(|e| format!("master seed: {}", e.0))
+                .and_then(validate_bytes)
+            {
+                Ok(b) => break Ok(b),
+                Err(m) => retry_or_fail(true, &m).map_err(Error::Io)?,
+            }
+        }
+    } else {
+        let line = read_piped_line().map_err(Error::Io)?;
+        let bytes = sidecar::keys::master_seed_bytes(&line)
+            .map_err(|e| Error::Msg(format!("master seed: {}", e.0)))?;
+        validate_bytes(bytes).map_err(Error::Msg)
+    }
+}
+
+/// Standalone `sidecar slip21` command handler.
+fn slip21_cmd(args: Slip21Args) -> Result<i32, Error> {
+    let Slip21Args {
+        path,
+        bytes: out_len,
+        b64,
+        binary,
+        input,
+        raw,
+        out,
+    } = args;
+    if let Some(p) = &out {
+        refuse_existing(p)?;
+    }
+    refuse_binary_tty(binary, &out)?;
+    if raw && input.is_none() && stdin_tty() {
+        return Err(Error::Code(
+            "--raw: not reading raw bytes from a terminal; pipe stdin or use --in FILE".into(),
+            2,
+        ));
+    }
+    let seed = read_slip21_master_seed(input.as_deref(), raw)?;
+    let full_key = sidecar::slip21::derive(&seed, &path).map_err(Error::Msg)?;
+    drop(seed);
+    let derived = &full_key[..out_len];
+    let check = sidecar::keys::check_bytes(derived);
+    let formatted: Zeroizing<Vec<u8>> = if binary {
+        Zeroizing::new(derived.to_vec())
+    } else if b64 {
+        let enc = sidecar::keys::base64url_encode(derived);
+        let mut b = Zeroizing::new(Vec::with_capacity(enc.len() + 1));
+        let cap0 = b.capacity();
+        b.extend_from_slice(&enc);
+        drop(enc);
+        b.push(b'\n');
+        debug_assert_eq!(b.capacity(), cap0, "slip21 b64 output reallocated");
+        b
+    } else {
+        let cap0 = out_len * 2 + 1;
+        let mut b = Zeroizing::new(Vec::with_capacity(cap0));
+        for &byte in derived {
+            b.push(b"0123456789abcdef"[usize::from(byte >> 4)]);
+            b.push(b"0123456789abcdef"[usize::from(byte & 15)]);
+        }
+        b.push(b'\n');
+        debug_assert_eq!(b.capacity(), cap0, "slip21 hex output reallocated");
+        b
+    };
+    drop(full_key);
+    match &out {
+        Some(p) => write_new_private(p, &formatted)?,
+        None => write_stdout_raw(&formatted).map_err(Error::Io)?,
+    }
+    drop(formatted);
+    eprintln!(
+        "derived {out_len} bytes ({} bits) via SLIP-0021 at {}, check {check}",
+        out_len * 8,
+        path.canonical()
+    );
+    Ok(0)
+}
+
 fn polyseed_metadata(birthday: Option<&str>, features: Option<u8>) -> Result<PolyMeta, Error> {
     let birthday = match birthday {
         Some(s) if s != "now" => parse_poly_birthday(s).map_err(Error::Msg)?,
@@ -1492,6 +1697,7 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
             birthday,
             features,
             passphrase,
+            slip21,
             random,
             dice,
             input,
@@ -1504,12 +1710,27 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
             if raw && input.is_none() && stdin_tty() {
                 return Err(Error::Code("--raw: pipe stdin or use --in FILE".into(), 2));
             }
+            if slip21.is_some() && birthday.is_none() {
+                return Err(Error::Code(
+                    "--slip21 requires --birthday WHEN (e.g. --birthday now or --birthday YYYY-MM)"
+                        .into(),
+                    2,
+                ));
+            }
             // Validate explicit `--birthday` syntax before prompting, without calling `SystemTime::now()`
-            // unless bare/raw/random input actually needs it.
+            // unless bare/raw/random/slip21 input actually needs it.
             if let Some(s) = birthday.as_deref().filter(|&s| s != "now") {
                 parse_poly_birthday(s).map_err(Error::Msg)?;
             }
-            let p = if dice {
+            let derived_via_slip21 = slip21.is_some();
+            let p = if let Some(path) = &slip21 {
+                let meta = polyseed_metadata(birthday.as_deref(), features)?;
+                let seed = read_slip21_master_seed(input.as_deref(), raw)?;
+                let p = sidecar::slip21::derive_polyseed(&seed, path, meta.birthday, meta.features)
+                    .map_err(Error::Msg)?;
+                drop(seed);
+                p
+            } else if dice {
                 let meta = polyseed_metadata(birthday.as_deref(), features)?;
                 let tty = stdin_tty();
                 loop {
@@ -1653,9 +1874,15 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
             }
             drop(text);
             let check_suffix = check.map(|c| format!(", check {c}")).unwrap_or_default();
+            let action = if derived_via_slip21 {
+                "derived"
+            } else if random || dice {
+                "generated"
+            } else {
+                "encoded"
+            };
             eprintln!(
-                "{} Polyseed, coin {}, language {}, birthday {bday} ({y:04}-{m:02}), features {feat}, encrypted {encrypted_out}{check_suffix}",
-                if random || dice { "generated" } else { "encoded" },
+                "{action} Polyseed, coin {}, language {}, birthday {bday} ({y:04}-{m:02}), features {feat}, encrypted {encrypted_out}{check_suffix}",
                 coin.name(),
                 language.name,
             );

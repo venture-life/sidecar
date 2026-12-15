@@ -1,7 +1,8 @@
-//! sidecar — standalone SLIP-39 and Polyseed secret/mnemonic tool.
+//! sidecar — standalone SLIP-39, SLIP-0021 and Polyseed secret/mnemonic tool.
 
 pub mod keys;
 pub mod polyseed;
+pub mod slip21;
 pub mod slip39;
 
 use rand::Rng as _;
