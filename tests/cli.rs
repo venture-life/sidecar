@@ -1297,13 +1297,22 @@ fn slip21_sidecar_and_polyseed_derivation() {
     }
 
     // Invalid paths, lengths, and flags fail cleanly:
-    for bad_path in ["m", "m/", "m//0", "m/0/", "0/1", r"m/a\nb", r"m/a\"] {
+    for bad_path in [
+        "", "m", "m/", "/m/0", "/0", "m//0", "0//1", "m/0/", "0/", r"m/\m", r"m/a\nb", r"m/a\",
+    ] {
         assert_eq!(
             code(&run(&["slip21", "--path", bad_path], "")),
             2,
             "{bad_path}"
         );
     }
+    assert_eq!(
+        code(&run(
+            &["slip21", "--path", "m/0", "--delegate", "--bytes", "19"],
+            ""
+        )),
+        2
+    );
     for bad_bytes in ["0", "15", "33", "016"] {
         assert_eq!(
             code(&run(&["slip21", "--path", "m/0", "--bytes", bad_bytes], "")),
@@ -1319,6 +1328,82 @@ fn slip21_sidecar_and_polyseed_derivation() {
         code(&run(&["slip21", "--path", "m/0"], &"00".repeat(129))),
         1
     );
+    // Relative path requires an exact 32-byte chaining key (and still rejects 32 B `polyseed_store`):
+    assert_eq!(
+        code(&run(
+            &["slip21", "--path", "laptop"],
+            &format!("{seed_hex}\n")
+        )),
+        1
+    );
+    assert_eq!(
+        code(&run(&["slip21", "--path", "laptop"], &"00".repeat(64))),
+        1
+    );
+    assert_eq!(
+        code(&run(
+            &["slip21", "--path", "laptop"],
+            &format!("{poly_store_hex}\n")
+        )),
+        1
+    );
+
+    // Subtree delegation (`--delegate` + relative path):
+    // `m/ssh` (--delegate) -> `laptop` equals `m/ssh/laptop` bit-for-bit!
+    let toy_seed = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    let direct_laptop = run(
+        &["slip21", "--path", "m/ssh/laptop"],
+        &format!("{toy_seed}\n"),
+    );
+    assert_eq!(code(&direct_laptop), 0, "{}", stderr(&direct_laptop));
+    assert_eq!(
+        direct_laptop.stdout,
+        b"adc5f00e55db5a8262158ba6cc5a90497ed42a1b9249c0f01a7ca22308fabab5\n"
+    );
+    let ssh_delegate = run(
+        &["slip21", "--path", "m/ssh", "--delegate"],
+        &format!("{toy_seed}\n"),
+    );
+    assert_eq!(code(&ssh_delegate), 0, "{}", stderr(&ssh_delegate));
+    assert!(
+        stderr(&ssh_delegate)
+            .contains("derived 32-byte (256 bits) SLIP-0021 chaining key at m/ssh"),
+        "{}",
+        stderr(&ssh_delegate)
+    );
+    let delegated_laptop = run(
+        &["slip21", "--path", "laptop"],
+        &String::from_utf8_lossy(&ssh_delegate.stdout),
+    );
+    assert_eq!(code(&delegated_laptop), 0, "{}", stderr(&delegated_laptop));
+    assert_eq!(delegated_laptop.stdout, direct_laptop.stdout);
+
+    // Delegated chaining key also works directly with `polyseed encode --slip21 <rel_path>`:
+    let direct_poly = run(
+        &[
+            "polyseed",
+            "encode",
+            "--slip21",
+            "m/ssh/wallet0",
+            "--birthday",
+            "2026-02",
+        ],
+        &format!("{toy_seed}\n"),
+    );
+    assert_eq!(code(&direct_poly), 0, "{}", stderr(&direct_poly));
+    let delegated_poly = run(
+        &[
+            "polyseed",
+            "encode",
+            "--slip21",
+            "wallet0",
+            "--birthday",
+            "2026-02",
+        ],
+        &String::from_utf8_lossy(&ssh_delegate.stdout),
+    );
+    assert_eq!(code(&delegated_poly), 0, "{}", stderr(&delegated_poly));
+    assert_eq!(delegated_poly.stdout, direct_poly.stdout);
 
     // End-to-end SLIP-39 -> `polyseed encode --slip21` -> `polyseed decode`:
     let s39 = run(

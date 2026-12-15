@@ -45,13 +45,22 @@ sidecar slip39 combine --passphrase --check a1b2 \
 
 If an application needs more than 32 bytes (for example, a 64-byte key or a 57-byte Ed448 seed), derive two sibling leaves (such as `m/app/key_A` and `m/app/key_B`) and concatenate their outputs.
 
-### 2. Subtree Delegation
+### 2. Subtree Delegation (`--delegate` + Relative Paths)
 
-Because every SLIP-0021 output key is a uniform 32-byte secret separated from its parent's chaining key, you can hand a team, device, or vault its own 32-byte sub-master seed derived at a prefix path (e.g. `m/ops`), and split or store that sub-master independently:
+Every SLIP-0021 node has two 32-byte halves: the **chaining key `I_L`** (`node[0..32]`, used only to derive child nodes) and the **output key `I_R`** (`node[32..64]`, returned by default).
+
+Passing `--delegate` exports the 32-byte **chaining key `I_L`** at a prefix path (e.g. `m/ssh`), which can be handed to a team/device or split into SLIP-39 shares. Anyone holding that chaining key can derive descendants using a **relative path** (omitting `m/`)—without knowing their upstream path—producing the **exact same keys** as deriving the full `m/...` path from the root seed:
 
 ```sh
-sidecar slip21 --path m/ops | sidecar slip39 split --split 2/3 -o ops.shares
+# Export and split the 32-byte chaining key at m/ssh:
+sidecar slip21 --path m/ssh --delegate | sidecar slip39 split --split 2/3 -o ssh_team.shares
+
+# Derive `laptop` (or a Polyseed) from the delegated chaining key — identical to `m/ssh/laptop`:
+sidecar slip39 combine < ssh_team.shares | sidecar slip21 --path laptop
+sidecar slip39 combine < ssh_team.shares | sidecar polyseed encode --slip21 wallet0 --birthday 2026-04
 ```
+
+*(By contrast, omitting `--delegate` exports `m/ssh`'s leaf output key `I_R`, which reveals neither `I_L(m/ssh)` nor any sibling or parent key.)*
 
 ### 3. Backing Up an Existing Polyseed Phrase into SLIP-39 Shares
 
@@ -125,10 +134,11 @@ sidecar polyseed decode --format address --index 0,1
 
 ## SLIP-0021 Path Rules
 
-- Paths must start with `m/` followed by at least one non-empty UTF-8 label (e.g. `m/polyseed/0`, `m/SLIP-0021/Master encryption key`).
-- `/` separates labels; empty segments (`m/`, `m//a`, `m/a/`) and ASCII control characters (`0x00..=0x1f`, `0x7f`) are rejected.
+- **Master paths (`m/label1/label2/...`):** start with `m/` followed by at least one non-empty UTF-8 label (e.g. `m/polyseed/0`, `m/SLIP-0021/Master encryption key`) and require a `16..=128`-byte master seed.
+- **Relative paths (`label1/label2/...`, without leading `m/`):** step directly from a 32-byte chaining key exported via `sidecar slip21 --delegate` (e.g. `laptop`, `ops/0`). If the first label of a relative path is literally `m`, escape it as `\m` (`\m` or `\m/...`).
+- `/` separates labels; leading `/`, empty segments (`m/`, `m//a`, `a//b`, `m/a/`, `a/`), and ASCII control characters (`0x00..=0x1f`, `0x7f`) are rejected.
 - Literal `/` and `\` inside a label are escaped as `\/` and `\\` (remember shell quoting when passing backslashes on the command line).
-- Master seeds must be `16..=128` bytes. Leaf `poly` / `totp` typed keys and 32-byte `polyseed_store` records are refused as master seeds to prevent accidentally feeding a leaf wallet record where a master seed was expected.
+- Leaf `poly` / `totp` typed keys and 32-byte `polyseed_store` records are refused as SLIP-0021 inputs.
 
 ---
 
@@ -142,7 +152,7 @@ sidecar polyseed decode --format address --index 0,1
 | `polyseed encode` / `decode --no-decrypt` (still encrypted) | *(omitted — plaintext secret is not present)* |
 | `slip39 split` / `combine` on unencrypted `poly` or `polyseed_store` | 19-byte canonical unencrypted Polyseed secret |
 | `slip39 split` / `combine` on encrypted `polyseed_store` or other secrets | Exact bytes split / recovered (`16..=128` B) |
-| `slip21 --path m/... [--bytes N]` | Exact `N` output bytes (`16..=32` B) |
+| `slip21 --path PATH [--bytes N]` | Exact `N` output bytes (`16..=32` B; `I_L` when `--delegate`, `I_R` otherwise) |
 
 ---
 
@@ -175,8 +185,11 @@ node = hmac.new(b"Symmetric key seed", master_seed, hashlib.sha512).digest()
 for label in labels:
     node = hmac.new(node[:32], b"\x00" + label.encode("utf-8"), hashlib.sha512).digest()
 
-# 32-byte SLIP-0021 output key (matches `sidecar slip21 --path m/polyseed/0`):
+# 32-byte SLIP-0021 chaining key (`--delegate`) and output key at m/polyseed/0:
+chaining_key_32 = node[:32]
 derived_key_32 = node[32:64]
+# (For a relative path from a delegated `chaining_key_32`, skip the "Symmetric key seed"
+# step above and start the loop with `node = chaining_key_32`.)
 print("SLIP-0021 key (32 B):", derived_key_32.hex())
 print("SLIP-0021 check:     ", hashlib.sha256(derived_key_32).hexdigest()[:4])
 

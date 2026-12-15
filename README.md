@@ -74,16 +74,16 @@ SLIP-39 secrets must have an even length from 16 through 128 bytes. For unencryp
 
 ## SLIP-0021
 
-Derive curve-agnostic hierarchical symmetric keys or child seeds (`16..=32` bytes, default `32`) from a `16..=128`-byte master seed (`HMAC-SHA512`, key `"Symmetric key seed"`, `0x00 || label` per step):
+Derive curve-agnostic hierarchical symmetric keys or child seeds (`16..=32` bytes, default `32`) from a `16..=128`-byte master seed (`m/...`) or a 32-byte delegated chaining key (relative path without `m/`, exported via `--delegate`):
 
 ```sh
 sidecar slip21 --path m/ssh/laptop
 sidecar slip39 combine | sidecar slip21 --path "m/SLIP-0021/Master encryption key"
-sidecar slip21 --path m/subroot --b64
+sidecar slip21 --path m/ssh --delegate | sidecar slip21 --path laptop
 sidecar slip21 --path m/vault/0 --bytes 19 --binary -o secret.bin
 ```
 
-Master seeds can be hex, base64/base64url, symmetric/seed typed keys (`blake2b`, `hmac`, `ed25519`), or `--raw` bytes. Leaf `poly`/`totp` typed keys and 32-byte `polyseed_store` blobs are refused as master seeds. Literal `/` and `\` inside a label are escaped as `\/` and `\\`. See [USAGE.md](USAGE.md) for hierarchical workflows and standalone Python recovery.
+Master seeds can be hex, base64/base64url, symmetric/seed typed keys (`blake2b`, `hmac`, `ed25519`), or `--raw` bytes. Leaf `poly`/`totp` typed keys and 32-byte `polyseed_store` blobs are refused as inputs. Literal `/` and `\` inside a label are escaped as `\/` and `\\` (and a leading literal `m` in a relative path as `\m`). See [USAGE.md](USAGE.md) for subtree delegation workflows and standalone Python recovery.
 
 ## Secret handling
 
