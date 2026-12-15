@@ -105,6 +105,37 @@ fn generate_multi_group_passphrase_extendable() {
     assert!(generate_groups(1, &[(1, 2)], &master, b"", false, 1).is_err());
 
     // Multi-block Feistel round function (`h > 32`, i.e. 66..=128-byte master secrets):
+    // 1. Pinned 1-of-1 reference vectors (66 B non-extendable, `h = 33`, and 128 B
+    //    extendable, `h = 64`; passphrase "TREZOR", `e = 0`) computed independently
+    //    via OpenSSL/Python `hashlib.pbkdf2_hmac`:
+    let want_66: Vec<u8> = (0..66usize)
+        .map(|i| (i as u8).wrapping_mul(37) ^ 0xa5)
+        .collect();
+    let share_66 = "cleanup painting academic academic debris center cluster bolt prize peasant \
+        curly deploy bucket plot findings glad pleasure envelope yield science reaction elite \
+        clinic bulb pupal meaning steady gross moisture identify angel move clock crowd flash \
+        pipeline chemical aunt verify ladle arcade blue expand isolate friendly disease bracelet \
+        bumpy capital being guard upgrade valuable sunlight guard race playoff swing iris python";
+    assert_eq!(&combine(&[share_66], b"TREZOR").unwrap()[..], &want_66[..]);
+
+    let want_128: Vec<u8> = (0..128usize)
+        .map(|i| (i as u8).wrapping_mul(37) ^ 0xa5)
+        .collect();
+    let share_128 = "raisin therapy academic academic adjust pitch velvet bishop born image \
+        teacher cowboy vexed grill mobile born story slice material vexed exact ordinary merchant \
+        visual fumes window taught finger soul shrimp erode blue acne prayer fridge force garden \
+        decision custody material necklace include album smoking symbolic true owner greatest \
+        juice false rebuild desert dance swimming famous usher become segment exclude exclude \
+        excuse tidy herald speak mother often fancy behavior thank lips adjust obesity skin junk \
+        blessing seafood either rumor squeeze justice sack check episode pile inmate campus pitch \
+        sister museum rhyme emission peanut rival raisin friar corner unwrap plunge mineral \
+        threaten medal piece physics document debut license calcium genius slim payment";
+    assert_eq!(
+        &combine(&[share_128], b"TREZOR").unwrap()[..],
+        &want_128[..]
+    );
+
+    // 2. Threshold split/combine roundtrips across multi-block lengths:
     for len in [66usize, 96, 128] {
         let big: Vec<u8> = (0..len)
             .map(|i| (i as u8).wrapping_mul(37) ^ 0xa5)
