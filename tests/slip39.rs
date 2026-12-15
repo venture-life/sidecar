@@ -103,6 +103,16 @@ fn generate_multi_group_passphrase_extendable() {
     assert!(generate_groups(3, &[(2, 3)], &master, b"", false, 1).is_err());
     assert!(generate_groups(1, &[(2, 3)], &master, b"", false, 16).is_err());
     assert!(generate_groups(1, &[(1, 2)], &master, b"", false, 1).is_err());
+
+    // Multi-block Feistel round function (`h > 32`, i.e. 66..=128-byte master secrets):
+    for len in [66usize, 96, 128] {
+        let big: Vec<u8> = (0..len)
+            .map(|i| (i as u8).wrapping_mul(37) ^ 0xa5)
+            .collect();
+        let big_shares = generate_groups(1, &[(2, 3)], &big, b"TREZOR", false, 0).unwrap();
+        let rec = combine(&[&big_shares[0], &big_shares[2]], b"TREZOR").unwrap();
+        assert_eq!(&rec[..], &big[..], "len {len}");
+    }
 }
 
 #[test]

@@ -16,10 +16,12 @@ Secrets are never passed on `argv`; every command prompts with echo disabled on 
 
 Store a single high-entropy master seed (e.g. 32 bytes / 256 bits) as threshold SLIP-39 paper shares, then deterministically derive independent Polyseed wallets and 32-byte keys by path. Compromising any derived leaf key or Polyseed wallet reveals nothing about sibling paths or the master seed.
 
-Create and split a fresh 32-byte master seed:
+Create and split a fresh 32-byte master seed (from OS CSPRNG or dice rolls, without external pipes):
 
 ```sh
-head -c 32 /dev/urandom | sidecar slip39 split --raw --split 2/3 --passphrase -o master.shares
+sidecar slip39 split --random --split 2/3 --passphrase -o master.shares
+# Or from >= 100 six-sided-dice rolls (50 rolls per 16 bytes; --bytes 16..=64 even):
+sidecar slip39 split --dice --split 2/3 --passphrase -o master.shares
 ```
 
 Record the printed `check XXXX` alongside the shares, plus the public metadata for each derived child (for Polyseed: its SLIP-0021 path, `--birthday YYYY-MM`, and any non-zero `--features`).
@@ -53,12 +55,24 @@ sidecar slip21 --path m/ops | sidecar slip39 split --split 2/3 -o ops.shares
 
 ### 3. Backing Up an Existing Polyseed Phrase into SLIP-39 Shares
 
-#### Option A: Verify passphrase & store unencrypted `polyseed_store` inside SLIP-39 (recommended when using a SLIP-39 passphrase)
+Usually only one layer carries a passphrase—either SLIP-39 encrypts an unencrypted Polyseed, or SLIP-39 splits an already passphrase-protected Polyseed.
+
+#### Option A: Store unencrypted `polyseed_store` inside SLIP-39
+
+For an unencrypted Polyseed phrase, protect the shares with a SLIP-39 passphrase (or omit `--passphrase` for plain threshold shares):
 
 ```sh
+# Prompted interactively (decode to a 0600 file if adding a SLIP-39 passphrase):
+sidecar polyseed decode -o poly.txt
+sidecar slip39 split --in poly.txt --split 2/3 --passphrase
+rm poly.txt
+
+# Or without a SLIP-39 passphrase (single pipeline, including decrypting an encrypted phrase first):
 sidecar polyseed decode --passphrase --check c3d4 \
-  | sidecar slip39 split --split 2/3 --passphrase
+  | sidecar slip39 split --split 2/3
 ```
+
+> **Note on interactive passphrases and pipes:** When `stdin` is piped (`cmd1 | cmd2`), `cmd2` reads from the pipe rather than the terminal. Whenever `cmd2` needs to prompt interactively (such as `--passphrase`), pass the intermediate value via `-o` / `--in` as above instead of piping into `cmd2 --passphrase` (this applies if you ever combine both a Polyseed passphrase and a SLIP-39 passphrase as well).
 
 Both `polyseed decode` and `slip39 split` display the same `check c3d4` (first 4 hex digits of `SHA-256` of the 19-byte unencrypted Polyseed secret).
 
@@ -66,7 +80,7 @@ Recover back to the 16-word phrase:
 
 ```sh
 sidecar slip39 combine --passphrase --check c3d4 \
-  | sidecar polyseed encode --passphrase
+  | sidecar polyseed encode
 ```
 
 #### Option B: Preserve Polyseed's own passphrase encryption (`--no-decrypt`)
@@ -172,14 +186,32 @@ print("Polyseed secret:     ", polyseed_secret.hex())
 print("Polyseed check:      ", hashlib.sha256(polyseed_secret).hexdigest()[:4])
 ```
 
-### 3. Reproducing Polyseed Dice Derivation (Python 3 stdlib)
+### 3. Dice Derivations (SLIP-39 and Polyseed, Python 3 stdlib)
+
+Both `--dice` modes strip ASCII whitespace from the roll digits (`'1'`..`'6'`) and hash them with a versioned, null-terminated binary domain tag:
+
+- **Polyseed (`polyseed encode --dice`, `>= 60` rolls):**
+  `SHA-256("sidecar-polyseed-dice-v1\0" || canonical_roll_digits)` — the first 19 digest bytes are taken and the top two bits of byte 18 are cleared (`secret[18] &= 0x3f`, leaving 150 canonical bits). Note that the `0x3f` masking is optional if feeding `secret.hex()` to `sidecar polyseed encode --birthday ...`, which canonicalizes bare 19-byte entropy automatically (with a warning if modified).
+- **SLIP-39 (`slip39 split --dice [--bytes N]`, even `16..=64` B, default `32` B, `>= ceil(N * 50 / 16)` rolls):**
+  `SHA-512("sidecar-slip39-dice-v1\0" || canonical_roll_digits)[..N]`.
 
 ```python
 import hashlib
 
-rolls = b"111111111111111111111111111111111111111111111111111111111111"  # >= 60 digits in '1'..'6'
-digest = hashlib.sha256(b"sidecar-polyseed-dice-v1\0" + rolls).digest()
-polyseed_secret = digest[:18] + bytes([digest[18] & 0x3F])
+# SLIP-39 dice (`--bytes N`, even 16..=64, default 32; >= ceil(N * 50 / 16) digits in '1'..'6'):
+s39_rolls = b"12345" * 20  # 100 rolls for N = 32 bytes
+n = 32
+s39_secret = hashlib.sha512(b"sidecar-slip39-dice-v1\0" + s39_rolls).digest()[:n]
+print("SLIP-39 secret:", s39_secret.hex())
+print("SLIP-39 check: ", hashlib.sha256(s39_secret).hexdigest()[:4])
+
+# Polyseed dice (19 bytes / 150 bits; >= 60 digits in '1'..'6'):
+poly_rolls = b"1" * 60
+digest = hashlib.sha256()
+digest.update(b"sidecar-polyseed-dice-v1\0")
+digest.update(poly_rolls)
+polyseed_secret = digest.digest()[:19]
+polyseed_secret = polyseed_secret[:18] + bytes([polyseed_secret[18] & 0x3F])
 print("Polyseed secret:", polyseed_secret.hex())
 print("Polyseed check: ", hashlib.sha256(polyseed_secret).hexdigest()[:4])
 ```

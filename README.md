@@ -30,25 +30,7 @@ sidecar polyseed encode --in secret.bin --raw --birthday index:213 --features 0
 sidecar polyseed encode --coin wownero --language pt
 ```
 
-Typed `poly` records, `polyseed_store` payloads, and Monero phrases carry their own birthday and features; when passphrase-encrypted, `polyseed encode` (without `--passphrase`) preserves the encrypted payload directly across formats, languages, or coins. Bare 19-byte secrets and `--slip21` derivations require an explicit `--birthday` (such as `--birthday now` or `--birthday YYYY-MM`).
-
-Dice derivation uses a versioned, binary domain tag:
-
-```text
-SHA-256("sidecar-polyseed-dice-v1\0" || canonical_roll_digits)
-```
-
-The first 19 digest bytes are used, with the top two bits of byte 18 cleared. For example, in Python (`secret.hex()` is the input to `sidecar polyseed encode --birthday ...`):
-
-```python
-digest = hashlib.sha256()
-digest.update(b"sidecar-polyseed-dice-v1\0")
-digest.update(b"canonical dice digits, 1 to 6")
-secret = digest.digest()[:19]
-secret = secret[:18] + bytes([secret[18] & 0x3f])
-```
-
-The `0x3f` masking is optional for `sidecar polyseed encode`, which canonicalizes bare entropy automatically but prints a warning if it changes the input.
+Typed `poly` records, `polyseed_store` payloads, and Monero phrases carry their own birthday and features; when passphrase-encrypted, `polyseed encode` (without `--passphrase`) preserves the encrypted payload directly across formats, languages, or coins. Bare 19-byte secrets and `--slip21` derivations require an explicit `--birthday` (such as `--birthday now` or `--birthday YYYY-MM`), and noncanonical bare 19-byte inputs have the top two bits of byte 18 cleared with a warning. Dice derivation (`--dice`) hashes `>= 60` rolls via `SHA-256("sidecar-polyseed-dice-v1\0" || canonical_roll_digits)` (see [USAGE.md](USAGE.md)).
 
 Decode a 16-word phrase:
 
@@ -70,11 +52,11 @@ The `hex`, `b64`, and `binary` formats contain only the 19-byte secret. Without 
 
 ## SLIP-39
 
-Split secrets into single-share backups (`1/1` default), threshold sets (`T/N`), or multi-group sets (`GT:T/N,...`), with optional passphrase encryption and extendable shares. Input can be `--raw` bytes, hex, base64/base64url, or a validated typed key (`poly`, `ed25519`, `hmac`, `blake2b`, or `totp`, with optional `NAME=`). Typed `poly` records are serialized into Polyseed's 32-byte `polyseed_store` format so birthday, features, and checksum round-trip directly into `polyseed encode`; other typed keys split their raw secret bytes without storing the type header in the shares.
+Split secrets (or generate fresh ones via `--random` / `--dice`) into single-share backups (`1/1` default), threshold sets (`T/N`), or multi-group sets (`GT:T/N,...`), with optional passphrase encryption and extendable shares. Input can be `--random` (even `16..=128` B, default `32`), `--dice` (even `16..=64` B, default `32`, `SHA-512("sidecar-slip39-dice-v1\0" || canonical_roll_digits)[..bytes]`, at least 50 rolls per 16 B), `--raw` bytes, hex, base64/base64url, or a validated typed key (`poly`, `ed25519`, `hmac`, `blake2b`, or `totp`, with optional `NAME=`). Typed `poly` records are serialized into Polyseed's 32-byte `polyseed_store` format so birthday, features, and checksum round-trip directly into `polyseed encode`; other typed keys split their raw secret bytes without storing the type header in the shares.
 
 ```sh
-sidecar slip39 split
-sidecar slip39 split --split 2/3
+sidecar slip39 split --random --split 2/3 --passphrase
+sidecar slip39 split --dice --split 2/3 --passphrase
 sidecar slip39 split --split 2:2/3,1/2,2/5 --passphrase --extendable
 sidecar slip39 split --in seed.bin --raw
 ```

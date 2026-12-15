@@ -11,7 +11,7 @@
 
 use hmac::{Hmac, KeyInit, Mac};
 use rand::Rng as _;
-use sha2::Sha256;
+use sha2::{Sha256, Sha512};
 use zeroize::Zeroizing;
 
 /// The SLIP-39 wordlist (1024 words, MIT, SatoshiLabs).
@@ -28,6 +28,52 @@ fn words() -> &'static [&'static str] {
 pub const ITERATION_EXP: u8 = 1;
 /// Master secret length for new shares: 128 bits (20-word shares).
 pub const SECRET_LEN: usize = 16;
+/// Maximum SLIP-39 secret length (even `16..=128` bytes).
+pub const MAX_SECRET_LEN: usize = 128;
+/// Maximum `--dice` secret length (`SHA-512` output, even `16..=64` bytes).
+pub const MAX_DICE_BYTES: usize = 64;
+
+/// Minimum six-sided-dice rolls required for `len` bytes (`50` rolls per `16`
+/// bytes, i.e. `ceil(len * 50 / 16)`, providing `>= 8.07` bits of `log2(6)`
+/// entropy per output byte).
+pub const fn min_dice_rolls(len: usize) -> usize {
+    (len * 25).div_ceil(8)
+}
+
+/// Hash six-sided-dice rolls into an even `16..=64`-byte SLIP-39 secret.
+/// ASCII whitespace is ignored; the exact preimage is
+/// `SHA-512("sidecar-slip39-dice-v1\0" || canonical_roll_digits)[..len]`.
+pub fn secret_from_dice(input: &str, len: usize) -> Res<Zeroizing<Vec<u8>>> {
+    if !(SECRET_LEN..=MAX_DICE_BYTES).contains(&len) || !len.is_multiple_of(2) {
+        return Err(format!(
+            "SLIP-39 dice secret length must be an even number in {SECRET_LEN}..={MAX_DICE_BYTES} bytes (got {len})"
+        ));
+    }
+    crate::scrubbed(|| {
+        use sha2::Digest;
+        let min_rolls = min_dice_rolls(len);
+        let mut rolls = Zeroizing::new(Vec::with_capacity(input.len()));
+        for c in input.bytes().filter(|c| !c.is_ascii_whitespace()) {
+            if !(b'1'..=b'6').contains(&c) {
+                return Err("SLIP-39 dice: only digits 1 to 6 and whitespace".into());
+            }
+            rolls.push(c);
+        }
+        if rolls.len() < min_rolls {
+            return Err(format!(
+                "SLIP-39 dice: {} rolls; at least {min_rolls} required for {len} bytes ({} bits)",
+                rolls.len(),
+                len * 8
+            ));
+        }
+        let mut digest = Box::new(Zeroizing::new([0u8; 64]));
+        let mut h = Sha512::new();
+        h.update(b"sidecar-slip39-dice-v1\0");
+        h.update(&rolls[..]);
+        h.finalize_into((&mut **digest).into());
+        Ok(Zeroizing::new(digest[..len].to_vec()))
+    })
+}
 
 const RADIX_BITS: usize = 10;
 const ID_EXP_WORDS: usize = 2; // id(15) + ext(1) + e(4) = 20 bits
@@ -165,25 +211,29 @@ fn recover_secret(t: u8, pts: &[(u8, &[u8])]) -> Res<Zeroizing<Vec<u8>>> {
 
 // ------------------------------------------------------------ encryption
 
-/// PBKDF2-HMAC-SHA256 with a single output block (dk_len <= 32).
-fn pbkdf2_block(password: &[u8], salt: &[u8], iters: u32, out: &mut [u8]) {
+/// PBKDF2-HMAC-SHA256 (`out.len() <= 64`, up to two 32-byte blocks).
+fn pbkdf2_into(password: &[u8], salt: &[u8], iters: u32, out: &mut [u8]) {
     use hmac::digest::FixedOutput;
     let base = <Hmac<Sha256> as KeyInit>::new_from_slice(password).expect("hmac takes any key");
-    let mut m = base.clone();
-    m.update(salt);
-    m.update(&1u32.to_be_bytes());
     let mut u = Zeroizing::new([0u8; 32]);
-    m.finalize_into((&mut u[..]).try_into().expect("32 bytes"));
-    let mut acc = u.clone();
-    for _ in 1..iters {
+    let mut acc = Zeroizing::new([0u8; 32]);
+    for (block_idx, chunk) in out.chunks_mut(32).enumerate() {
+        let block_num = (block_idx as u32) + 1;
         let mut m = base.clone();
-        m.update(&u[..]);
-        m.finalize_into((&mut u[..]).try_into().expect("32 bytes"));
-        for (a, b) in acc.iter_mut().zip(u.iter()) {
-            *a ^= b;
+        m.update(salt);
+        m.update(&block_num.to_be_bytes());
+        m.finalize_into((&mut *u).into());
+        *acc = *u;
+        for _ in 1..iters {
+            let mut m = base.clone();
+            m.update(&u[..]);
+            m.finalize_into((&mut *u).into());
+            for (a, b) in acc.iter_mut().zip(u.iter()) {
+                *a ^= b;
+            }
         }
+        chunk.copy_from_slice(&acc[..chunk.len()]);
     }
-    out.copy_from_slice(&acc[..out.len()]);
 }
 
 fn feistel(
@@ -215,7 +265,7 @@ fn feistel(
         salt.truncate(prefix);
         salt.extend_from_slice(&r);
         debug_assert_eq!(salt.capacity(), salt_cap);
-        pbkdf2_block(&pw, &salt, iters, &mut f);
+        pbkdf2_into(&pw, &salt, iters, &mut f);
         for (a, b) in l.iter_mut().zip(f.iter()) {
             *a ^= b;
         }
@@ -819,5 +869,37 @@ mod tests {
         let w = words();
         assert_eq!(w.len(), 1024);
         assert!(w.windows(2).all(|p| p[0] < p[1]), "sorted (binary search)");
+    }
+
+    #[test]
+    fn dice_derivation_and_thresholds() {
+        assert_eq!(min_dice_rolls(16), 50);
+        assert_eq!(min_dice_rolls(24), 75);
+        assert_eq!(min_dice_rolls(32), 100);
+        assert_eq!(min_dice_rolls(48), 150);
+        assert_eq!(min_dice_rolls(64), 200);
+
+        let s32 = secret_from_dice(&"12345 ".repeat(20), 32).unwrap();
+        let s32_compact = secret_from_dice(&"12345".repeat(20), 32).unwrap();
+        assert_eq!(&s32[..], &s32_compact[..]);
+        assert_eq!(
+            s32.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "009d141cae4adfbe0a00397e1db74bb24b8977ace220caf703a455cf96212c92"
+        );
+        // Prefix property of SHA-512[..len] for identical roll sequence (>= 200 rolls):
+        let rolls200 = "6".repeat(200);
+        let d16 = secret_from_dice(&rolls200, 16).unwrap();
+        let d32 = secret_from_dice(&rolls200, 32).unwrap();
+        let d64 = secret_from_dice(&rolls200, 64).unwrap();
+        assert_eq!(&d16[..], &d64[..16]);
+        assert_eq!(&d32[..], &d64[..32]);
+
+        assert!(secret_from_dice(&"1".repeat(99), 32).is_err());
+        assert!(secret_from_dice(&"1".repeat(100), 32).is_ok());
+        assert!(secret_from_dice(&"1".repeat(49), 16).is_err());
+        assert!(secret_from_dice(&"1".repeat(50), 16).is_ok());
+        assert!(secret_from_dice(&format!("{}7", "1".repeat(100)), 32).is_err());
+        assert!(secret_from_dice(&"1".repeat(250), 66).is_err());
+        assert!(secret_from_dice(&"1".repeat(100), 31).is_err());
     }
 }

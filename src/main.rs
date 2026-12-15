@@ -74,18 +74,22 @@ struct Slip21Args {
 /// `sidecar slip39 …`: standalone SLIP-39 secret <-> word-share sidecar.
 #[derive(Subcommand)]
 enum Slip39Cmd {
-    /// Encode a secret (hex, base64/base64url, typed key, or `--raw` bytes) into SLIP-39 word shares
+    /// Encode (or `--random` / `--dice` generate) a secret into SLIP-39 word shares
     #[command(
         after_help = "Default is `1/1` (one paper backup share with a 30-bit RS1024 checksum):\n  \
         20 words for 16 B, 33 words for 32 B, 59 words for 64 B.\n\
         `--split T/N` makes one threshold group; `--split GT:T/N,...` makes a multi-group set.\n\
         SLIP-39 requires an even secret length between 16 and 128 bytes.\n\
+        `--random` generates a fresh secret (default 32 B; `--bytes 16..=128` even).\n\
+        `--dice` hashes six-sided-dice rolls via SHA-512 (default 32 B / >=100 rolls;\n  \
+        `--bytes 16..=64` even, at least 50 rolls per 16 bytes).\n\
         Typed `poly:...` input is split as 32-byte `polyseed_store`; for unencrypted Polyseed\n\
         storage its `check` covers the 19-byte secret, while encrypted Polyseed storage and\n\
         other inputs hash the exact bytes split.\n\n\
         Examples:\n  \
+        sidecar slip39 split --random --split 2/3 --passphrase\n  \
+        sidecar slip39 split --dice --split 2/3 --passphrase\n  \
         ./ed25519_seed.py ~/.ssh/id_ed25519 --decrypt | sidecar slip39 split\n  \
-        cat master.hex | sidecar slip39 split --split 2/3\n  \
         sidecar slip39 split --split 2:2/3,1/2,2/5 --passphrase --extendable\n  \
         sidecar slip39 split --in key.bin --raw"
     )]
@@ -100,6 +104,15 @@ enum Slip39Cmd {
         /// Set SLIP-39's extendable-backup flag (excludes the identifier from the encryption salt)
         #[arg(long)]
         extendable: bool,
+        /// Generate a fresh random secret (default 32 B; use `--bytes` for even 16..=128)
+        #[arg(long, conflicts_with_all = ["input", "raw"])]
+        random: bool,
+        /// Hash dice rolls (digits 1-6, whitespace ignored; >= 50 per 16 B) into a secret
+        #[arg(long, conflicts_with_all = ["random", "input", "raw"])]
+        dice: bool,
+        /// Generated secret length in bytes for `--random` (even 16..=128) or `--dice` (even 16..=64); default 32
+        #[arg(long, value_parser = parse_slip39_gen_bytes, value_name = "N")]
+        bytes: Option<usize>,
         /// Read the secret from this file instead of prompting / stdin
         #[arg(long = "in", value_name = "FILE")]
         input: Option<PathBuf>,
@@ -279,6 +292,22 @@ fn parse_check_hex(s: &str) -> Result<String, String> {
     } else {
         Err("check value must be 4 hex digits (e.g. a1b2)".into())
     }
+}
+
+fn parse_slip39_gen_bytes(s: &str) -> Result<usize, String> {
+    sidecar::keys::decimal(s.as_bytes())
+        .map(|n| n as usize)
+        .filter(|n| {
+            (sidecar::slip39::SECRET_LEN..=sidecar::slip39::MAX_SECRET_LEN).contains(n)
+                && n.is_multiple_of(2)
+        })
+        .ok_or_else(|| {
+            format!(
+                "SLIP-39 --bytes must be an even integer in {}..={} (no leading zeros)",
+                sidecar::slip39::SECRET_LEN,
+                sidecar::slip39::MAX_SECRET_LEN
+            )
+        })
 }
 
 fn parse_slip21_bytes(s: &str) -> Result<usize, String> {
@@ -1170,18 +1199,37 @@ fn collect_shares(with_passphrase: bool) -> Result<Zeroizing<Vec<u8>>, Error> {
 
 /// Standalone `sidecar slip39 split|combine` command handler.
 fn slip39_cmd(sc: Slip39Cmd) -> Result<i32, Error> {
-    const SLIP39_MAX_SECRET: usize = 128; // SLIP-39 max master secret (even, 16..=128 B)
+    use sidecar::slip39::{MAX_DICE_BYTES, MAX_SECRET_LEN as SLIP39_MAX_SECRET};
     match sc {
         Slip39Cmd::Split {
             split,
             passphrase,
             extendable,
+            random,
+            dice,
+            bytes: gen_bytes,
             input,
             raw,
             out,
         } => {
             if let Some(p) = &out {
                 refuse_existing(p)?;
+            }
+            if gen_bytes.is_some() && !random && !dice {
+                return Err(Error::Code(
+                    "--bytes applies only to --random or --dice".into(),
+                    2,
+                ));
+            }
+            let target_bytes = gen_bytes.unwrap_or(32);
+            if dice && target_bytes > MAX_DICE_BYTES {
+                return Err(Error::Code(
+                    format!(
+                        "--dice supports --bytes {}..={MAX_DICE_BYTES} (even); got {target_bytes}",
+                        sidecar::slip39::SECRET_LEN
+                    ),
+                    2,
+                ));
             }
             if raw && input.is_none() && stdin_tty() {
                 return Err(Error::Code(
@@ -1200,7 +1248,23 @@ fn slip39_cmd(sc: Slip39Cmd) -> Result<i32, Error> {
                     Ok(())
                 }
             };
-            let secret: Zeroizing<Vec<u8>> = if raw {
+            let secret: Zeroizing<Vec<u8>> = if dice {
+                let min_rolls = sidecar::slip39::min_dice_rolls(target_bytes);
+                let tty = stdin_tty();
+                loop {
+                    let rolls =
+                        prompt_secret(&format!("SLIP-39 dice rolls ({min_rolls} or more): "))
+                            .map_err(Error::Io)?;
+                    let res = sidecar::slip39::secret_from_dice(&rolls, target_bytes);
+                    drop(rolls);
+                    match res {
+                        Ok(b) => break b,
+                        Err(m) => retry_or_fail(tty, &m).map_err(Error::Io)?,
+                    }
+                }
+            } else if random {
+                sidecar::random_bytes(target_bytes).map_err(Error::Lib)?
+            } else if raw {
                 let bytes = match &input {
                     Some(p) => {
                         let f = fs::File::open(p).map_err(|e| {
@@ -1316,20 +1380,24 @@ fn slip39_cmd(sc: Slip39Cmd) -> Result<i32, Error> {
                 Some(p) => write_new_private(p, text.as_bytes())?,
                 None => write_stdout_raw(text.as_bytes()).map_err(Error::Io)?,
             }
+            let generated = random || dice;
             if split.groups == [(1, 1)] {
                 eprintln!(
-                    "encoded {len} bytes ({} bits) as 1/1 SLIP-39 share ({nwords} words), check {check}",
+                    "{} {len} bytes ({} bits) as 1/1 SLIP-39 share ({nwords} words), check {check}",
+                    if generated { "generated" } else { "encoded" },
                     len * 8
                 );
             } else if split.groups.len() == 1 {
                 let (t, n) = split.groups[0];
                 eprintln!(
-                    "split {len} bytes ({} bits) into {t}/{n} SLIP-39 shares ({nwords} words each), check {check}",
+                    "{} {len} bytes ({} bits) into {t}/{n} SLIP-39 shares ({nwords} words each), check {check}",
+                    if generated { "generated and split" } else { "split" },
                     len * 8
                 );
             } else {
                 eprintln!(
-                    "split {len} bytes ({} bits) into {} SLIP-39 shares in {} groups ({} of {} groups, {nwords} words each), check {check}",
+                    "{} {len} bytes ({} bits) into {} SLIP-39 shares in {} groups ({} of {} groups, {nwords} words each), check {check}",
+                    if generated { "generated and split" } else { "split" },
                     len * 8,
                     shares.len(),
                     split.groups.len(),

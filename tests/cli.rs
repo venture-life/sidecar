@@ -168,6 +168,119 @@ fn slip39_sidecar() {
         code(&run(&["slip39", "combine", "-o", &bin_file], &share1)),
         1
     );
+
+    // 6. `--random`, `--dice`, and `--bytes` on `slip39 split`:
+    let rnd_default = run(
+        &[
+            "slip39",
+            "split",
+            "--random",
+            "--split",
+            "2/3",
+            "--passphrase",
+        ],
+        "s39-pass\ns39-pass\n",
+    );
+    assert_eq!(code(&rnd_default), 0, "{}", stderr(&rnd_default));
+    assert!(
+        stderr(&rnd_default).contains("generated and split 32 bytes (256 bits) into 2/3 SLIP-39 shares (33 words each), check "),
+        "{}",
+        stderr(&rnd_default)
+    );
+    let rnd_lines: Vec<String> = String::from_utf8(rnd_default.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let rnd_rec = run(
+        &["slip39", "combine", "--passphrase"],
+        &format!("{}\n{}\ns39-pass\n", rnd_lines[0], rnd_lines[2]),
+    );
+    assert_eq!(code(&rnd_rec), 0, "{}", stderr(&rnd_rec));
+    assert_eq!(rnd_rec.stdout.len(), 64); // 32 B hex
+
+    // `--random --bytes 128` works (full SLIP-39 range), while `--dice --bytes 66` is refused:
+    let rnd_128 = run(&["slip39", "split", "--random", "--bytes", "128"], "");
+    assert_eq!(code(&rnd_128), 0, "{}", stderr(&rnd_128));
+    assert!(
+        stderr(&rnd_128).contains("generated 128 bytes (1024 bits) as 1/1 SLIP-39 share"),
+        "{}",
+        stderr(&rnd_128)
+    );
+    let dice_over = run(&["slip39", "split", "--dice", "--bytes", "66"], "");
+    assert_eq!(code(&dice_over), 2);
+    assert!(
+        stderr(&dice_over).contains("--dice supports --bytes 16..=64"),
+        "{}",
+        stderr(&dice_over)
+    );
+
+    // `--dice` default 32 B (>= 100 rolls) + passphrase, and `--dice --bytes 16` (>= 50 rolls):
+    let rolls_100 = "12345 ".repeat(20);
+    let dice_32 = run(
+        &["slip39", "split", "--dice", "--passphrase"],
+        &format!("{rolls_100}\ndice-pass\ndice-pass\n"),
+    );
+    assert_eq!(code(&dice_32), 0, "{}", stderr(&dice_32));
+    let want_dice_32 = "009d141cae4adfbe0a00397e1db74bb24b8977ace220caf703a455cf96212c92";
+    let want_dice_chk =
+        sidecar::keys::check_bytes(&sidecar::keys::import_bytes(want_dice_32).unwrap());
+    assert!(
+        stderr(&dice_32).contains(&format!(
+            "generated 32 bytes (256 bits) as 1/1 SLIP-39 share (33 words), check {want_dice_chk}"
+        )),
+        "{}",
+        stderr(&dice_32)
+    );
+    let dice_32_rec = run(
+        &[
+            "slip39",
+            "combine",
+            "--passphrase",
+            "--check",
+            &want_dice_chk,
+        ],
+        &format!("{}dice-pass\n", String::from_utf8(dice_32.stdout).unwrap()),
+    );
+    assert_eq!(code(&dice_32_rec), 0, "{}", stderr(&dice_32_rec));
+    assert_eq!(dice_32_rec.stdout, want_dice_32.as_bytes());
+
+    let dice_16 = run(
+        &["slip39", "split", "--dice", "--bytes", "16"],
+        &format!("{}\n", "6".repeat(50)),
+    );
+    assert_eq!(code(&dice_16), 0, "{}", stderr(&dice_16));
+    assert!(stderr(&dice_16).contains("generated 16 bytes (128 bits)"));
+    assert_eq!(
+        code(&run(
+            &["slip39", "split", "--dice", "--bytes", "16"],
+            &format!("{}\n", "6".repeat(49))
+        )),
+        1
+    );
+    assert_eq!(
+        code(&run(
+            &["slip39", "split", "--dice"],
+            &format!("{}\n", "6".repeat(99))
+        )),
+        1
+    );
+
+    // Flag conflicts on `slip39 split`:
+    for bad_args in [
+        &["slip39", "split", "--bytes", "32"][..],
+        &["slip39", "split", "--random", "--dice"],
+        &["slip39", "split", "--random", "--raw"],
+        &["slip39", "split", "--dice", "--raw"],
+        &["slip39", "split", "--random", "--in", &bin_file],
+        &["slip39", "split", "--dice", "--in", &bin_file],
+        &["slip39", "split", "--random", "--bytes", "15"],
+        &["slip39", "split", "--random", "--bytes", "31"],
+        &["slip39", "split", "--random", "--bytes", "130"],
+        &["slip39", "split", "--random", "--bytes", "032"],
+    ] {
+        assert_eq!(code(&run(bad_args, "")), 2, "{bad_args:?}");
+    }
 }
 
 /// Standalone Polyseed CLI: all input/output forms, metadata, languages, and checks.
