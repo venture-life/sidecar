@@ -11,7 +11,8 @@
 //! ed25519[+noexport]:SEED                    SEED base64url, exactly 32 B
 //! blake2b[+noexport]:KEY                     KEY base64url 16..64 B (keyed
 //!                                            BLAKE2b-512; derivation only)
-//! poly[+noexport]:BIRTHDAY:FEATURES:SECRET   BIRTHDAY 0..1023, FEATURES 0..7,
+//! poly[+noexport]:BIRTHDAY:FEATURES:SECRET   BIRTHDAY 0..1023,
+//!                                            FEATURES 0..7 (or 16..23 encrypted),
 //!                                            SECRET base64url, canonical 19 B
 //! ```
 //!
@@ -124,7 +125,9 @@ pub enum Key {
     Blake2b {
         key: Zeroizing<Vec<u8>>,
     },
-    /// Unencrypted 150-bit Polyseed secret plus its stable metadata.
+    /// Canonical 150-bit Polyseed payload plus its stable metadata. Encrypted
+    /// records (`features` in `16..=23`) are accepted for preservation/re-encoding
+    /// and SLIP-39 splitting, not key derivation.
     Poly(crate::polyseed::Polyseed),
 }
 
@@ -172,10 +175,13 @@ impl Key {
 
     /// The check value: the first 4 hex digits of SHA-256 of the key
     /// bytes as stored (ed25519: the 32-byte seed), to compare with a
-    /// paper copy. `None` for totp (issued by the service; no paper copy).
+    /// paper copy. `None` for totp (issued by the service; no paper copy)
+    /// and for passphrase-encrypted `Poly` records (the seed check covers
+    /// the unencrypted secret only).
     pub fn check(&self) -> Option<String> {
         let bytes: &[u8] = match self {
             Key::Totp { .. } => return None,
+            Key::Poly(p) if p.is_encrypted() => return None,
             Key::Hmac { key, .. } | Key::Blake2b { key } => key,
             Key::Ed25519 { seed } => &seed[..],
             Key::Poly(p) => p.secret(),
@@ -316,13 +322,19 @@ pub fn parse(value: &[u8]) -> Result<Typed, ParseError> {
             let birthday = decimal(birthday).filter(|b| *b <= 1023).ok_or_else(|| {
                 ParseError("poly: birthday must be 0..1023 (no leading zeros)".into())
             })?;
-            let features = decimal(features).filter(|f| *f <= 7).ok_or_else(|| {
-                ParseError("poly: features must be 0..7 (no leading zeros)".into())
-            })?;
+            let features = decimal(features)
+                .filter(|f| *f <= 7 || (16..=23).contains(f))
+                .ok_or_else(|| {
+                    ParseError("poly: features must be 0..7 or 16..23 (no leading zeros)".into())
+                })?;
             let secret =
                 base64url_decode(secret).map_err(|e| ParseError(format!("poly: secret: {e}")))?;
-            let p = crate::polyseed::Polyseed::new(&secret, birthday as u16, features as u8)
-                .map_err(ParseError)?;
+            let p = if features <= 7 {
+                crate::polyseed::Polyseed::new(&secret, birthday as u16, features as u8)
+            } else {
+                crate::polyseed::Polyseed::new_encrypted(&secret, birthday as u16, features as u8)
+            }
+            .map_err(ParseError)?;
             Key::Poly(p)
         }
     };
@@ -620,12 +632,27 @@ mod tests {
         let mut header_only = [0u8; 32];
         header_only[..8].copy_from_slice(b"POLYSEED");
         assert_eq!(slip39_check_bytes(&header_only), check_bytes(&header_only));
+
+        // Encrypted polyseed_store (features = 21) hashes the full 32-byte SLIP-39 payload,
+        // never surfacing a ciphertext-level 19-byte Polyseed check:
+        let enc = crate::polyseed::Polyseed::new_encrypted(&secret, 213, 21).unwrap();
+        let enc_storage = enc.to_storage();
+        assert_eq!(
+            slip39_check_bytes(&enc_storage[..]),
+            check_bytes(&enc_storage[..])
+        );
+        assert_ne!(slip39_check_bytes(&enc_storage[..]), check_bytes(&secret));
+        assert_eq!(Key::Poly(enc).check(), None);
     }
 
     #[test]
     fn typed_values_roundtrip() {
         let poly = format!(
             "poly:213:5:{}",
+            std::str::from_utf8(&base64url_encode(&[2u8; 19])).unwrap()
+        );
+        let encrypted_poly = format!(
+            "poly:213:21:{}",
             std::str::from_utf8(&base64url_encode(&[2u8; 19])).unwrap()
         );
         for v in [
@@ -637,6 +664,7 @@ mod tests {
             &format!("ed25519+noexport:{SEED}"),
             "blake2b:AAAAAAAAAAAAAAAAAAAAAA",
             &poly,
+            &encrypted_poly,
         ] {
             let t = parse(v.as_bytes()).unwrap_or_else(|e| panic!("{v}: {e}"));
             assert_eq!(&encode(&t)[..], v.as_bytes());

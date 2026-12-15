@@ -289,6 +289,22 @@ impl CheckedPhrase {
         self.features & ENCRYPTED != 0
     }
 
+    /// Preserve the checked phrase payload without decrypting it. Unlike
+    /// `Polyseed::new`, this can return a record with `ENCRYPTED` set; callers
+    /// must not derive keys/addresses or apply a second passphrase to it.
+    pub fn finish_no_decrypt(self) -> (Polyseed, Language, bool) {
+        let encrypted = self.is_encrypted();
+        (
+            Polyseed {
+                secret: self.secret,
+                birthday: self.birthday,
+                features: self.features,
+            },
+            self.language,
+            encrypted,
+        )
+    }
+
     pub fn finish(self, passphrase: Option<&[u8]>) -> Res<(Polyseed, Language, bool)> {
         crate::scrubbed(|| {
             let mut secret = self.secret;
@@ -322,7 +338,7 @@ pub struct Polyseed {
 }
 
 impl Polyseed {
-    pub fn new(secret: &[u8], birthday: u16, features: u8) -> Res<Polyseed> {
+    fn new_record(secret: &[u8], birthday: u16, features: u8) -> Res<Polyseed> {
         if secret.len() != SECRET_LEN {
             return Err(format!("Polyseed secret must be {SECRET_LEN} bytes"));
         }
@@ -332,9 +348,6 @@ impl Polyseed {
         if birthday > 1023 {
             return Err("Polyseed birthday index must be 0..=1023".into());
         }
-        if features > 7 {
-            return Err("Polyseed user features must be 0..=7".into());
-        }
         let mut s = Box::new(Zeroizing::new([0u8; SECRET_LEN]));
         s.copy_from_slice(secret);
         Ok(Polyseed {
@@ -342,6 +355,26 @@ impl Polyseed {
             birthday,
             features,
         })
+    }
+
+    pub fn new(secret: &[u8], birthday: u16, features: u8) -> Res<Polyseed> {
+        if features > 7 {
+            return Err("Polyseed user features must be 0..=7".into());
+        }
+        Self::new_record(secret, birthday, features)
+    }
+
+    /// Construct an encrypted record (`features` in `16..=23`, i.e. `ENCRYPTED`
+    /// set and `RESERVED` clear) for preservation/re-encoding, not key derivation.
+    pub fn new_encrypted(secret: &[u8], birthday: u16, features: u8) -> Res<Polyseed> {
+        if !(ENCRYPTED..ENCRYPTED + 8).contains(&features) {
+            return Err("Polyseed encrypted features must be 16..=23".into());
+        }
+        Self::new_record(secret, birthday, features)
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.features & ENCRYPTED != 0
     }
 
     /// Import bare 19-byte entropy, canonicalizing its two excess bits.
@@ -405,6 +438,10 @@ impl Polyseed {
     /// Standard `polyseed_keygen` 32-byte wallet root seed for `coin`:
     /// `PBKDF2-HMAC-SHA256(secret || 0^13, "POLYSEED key\0\xff\xff\xff" || coin_le32 || birthday_le32 || features_le32 || 0^4, 10000, 32)`.
     pub fn keygen(&self, coin: Coin) -> Box<Zeroizing<[u8; 32]>> {
+        assert!(
+            !self.is_encrypted(),
+            "Polyseed::keygen called on an encrypted record"
+        );
         crate::scrubbed(|| {
             let mut pw = Zeroizing::new([0u8; 32]);
             pw[..SECRET_LEN].copy_from_slice(&self.secret[..]);
@@ -460,6 +497,10 @@ impl Polyseed {
         lang: Language,
         passphrase: Option<&[u8]>,
     ) -> Zeroizing<String> {
+        assert!(
+            !(self.is_encrypted() && passphrase.is_some()),
+            "Polyseed::encode called with a passphrase on an already-encrypted record"
+        );
         crate::scrubbed(|| {
             let mut secret = Zeroizing::new(**self.secret);
             let mut features = self.features;
@@ -509,10 +550,10 @@ impl Polyseed {
         })
     }
 
-    /// Validate a 32-byte unencrypted `polyseed_load` binary blob (header,
-    /// canonical secret bits, footer, GF(2048) checksum, and feature flags),
+    /// Validate a 32-byte `polyseed_load` binary blob (header, canonical secret
+    /// bits, footer, GF(2048) checksum, and non-reserved feature flags),
     /// returning `(secret, birthday, features)`.
-    fn validate_storage(storage: &[u8]) -> Res<(&[u8; SECRET_LEN], u16, u8)> {
+    fn validate_storage_any(storage: &[u8]) -> Res<(&[u8; SECRET_LEN], u16, u8)> {
         if storage.len() != STORAGE_LEN {
             return Err(format!("Polyseed storage must be {STORAGE_LEN} bytes"));
         }
@@ -551,36 +592,38 @@ impl Polyseed {
             if features & RESERVED != 0 {
                 return Err("Polyseed storage uses the reserved KDF feature".into());
             }
-            if features & ENCRYPTED != 0 {
-                return Err(
-                    "Polyseed 32-byte storage is passphrase-encrypted; decrypt first".into(),
-                );
-            }
             Ok((secret, birthday, features))
         })
+    }
+
+    /// Load a 32-byte unencrypted or passphrase-encrypted `polyseed_load`
+    /// binary blob, verifying header, canonical secret bits, footer, GF(2048)
+    /// checksum, and non-reserved feature flags.
+    pub fn from_storage_any(storage: &[u8]) -> Res<Polyseed> {
+        let (secret, birthday, features) = Self::validate_storage_any(storage)?;
+        crate::scrubbed(|| Self::new_record(secret, birthday, features))
     }
 
     /// Load a 32-byte unencrypted `polyseed_load` binary blob, verifying
     /// header, canonical secret bits, footer, GF(2048) checksum, and
     /// feature flags.
     pub fn from_storage(storage: &[u8]) -> Res<Polyseed> {
-        let (secret, birthday, features) = Self::validate_storage(storage)?;
-        crate::scrubbed(|| {
-            let mut s = Box::new(Zeroizing::new([0u8; SECRET_LEN]));
-            s.copy_from_slice(secret);
-            Ok(Polyseed {
-                secret: s,
-                birthday,
-                features,
-            })
-        })
+        let p = Self::from_storage_any(storage)?;
+        if p.is_encrypted() {
+            return Err("Polyseed 32-byte storage is passphrase-encrypted; decrypt first".into());
+        }
+        Ok(p)
     }
 
     /// Return the 19-byte secret only when `storage` is a completely valid
     /// unencrypted 32-byte `polyseed_store` representation (accepted by
-    /// `from_storage`).
+    /// `from_storage`). Encrypted storage returns `None` so SLIP-39 hashes its
+    /// full 32-byte payload instead of surfacing a ciphertext-level seed check.
     pub fn storage_secret(storage: &[u8]) -> Option<&[u8]> {
-        Self::validate_storage(storage).ok().map(|(s, _, _)| &s[..])
+        Self::validate_storage_any(storage)
+            .ok()
+            .filter(|(_, _, features)| features & ENCRYPTED == 0)
+            .map(|(s, _, _)| &s[..])
     }
 
     /// Parse and checksum-verify a 16-word phrase before any passphrase prompt.
@@ -659,6 +702,24 @@ impl Polyseed {
             .finish(passphrase)
     }
 
+    /// Decode a Monero 16-word phrase (unencrypted or passphrase-encrypted,
+    /// preserving encryption as-is) for `polyseed encode` re-encoding,
+    /// returning `(Polyseed, detected_language)` and pointing non-Monero or
+    /// ambiguous-language phrases to `sidecar polyseed decode`.
+    pub fn from_monero_phrase_any(input: &str) -> Res<(Polyseed, Language)> {
+        let checked = Polyseed::parse_phrase(input, Coin::MONERO, None).map_err(|e| match e {
+            PhraseError::Checksum => {
+                "Polyseed checksum mismatch (mistyped phrase, or non-Monero coin — use `sidecar polyseed decode --coin COIN`)".into()
+            }
+            PhraseError::MultipleLanguages => {
+                "Polyseed phrase matches multiple languages; decode first with `sidecar polyseed decode --language LANG`".into()
+            }
+            e => e.to_string(),
+        })?;
+        let (p, lang, _) = checked.finish_no_decrypt();
+        Ok((p, lang))
+    }
+
     /// Decode an unencrypted Monero 16-word phrase for `polyseed encode`
     /// re-encoding, returning `(Polyseed, detected_language)`
     /// and pointing encrypted, non-Monero or ambiguous-language phrases to
@@ -666,23 +727,11 @@ impl Polyseed {
     pub fn from_unencrypted_monero_phrase(
         input: &str,
     ) -> Result<(Polyseed, Language), UnencryptedPhraseError> {
-        let checked = Polyseed::parse_phrase(input, Coin::MONERO, None).map_err(|e| {
-            UnencryptedPhraseError::Invalid(match e {
-                PhraseError::Checksum => {
-                    "Polyseed checksum mismatch (mistyped phrase, or non-Monero coin — use `sidecar polyseed decode --coin COIN`)".into()
-                }
-                PhraseError::MultipleLanguages => {
-                    "Polyseed phrase matches multiple languages; decode first with `sidecar polyseed decode --language LANG`".into()
-                }
-                e => e.to_string(),
-            })
-        })?;
-        if checked.is_encrypted() {
+        let (p, lang) =
+            Self::from_monero_phrase_any(input).map_err(UnencryptedPhraseError::Invalid)?;
+        if p.is_encrypted() {
             return Err(UnencryptedPhraseError::Encrypted);
         }
-        let (p, lang, _) = checked
-            .finish(None)
-            .map_err(UnencryptedPhraseError::Invalid)?;
         Ok((p, lang))
     }
 }
@@ -1221,8 +1270,9 @@ mod tests {
             }
         }
         // Structurally valid storage with ENCRYPTED (0x10) or RESERVED (0x08) feature bits
-        // must be rejected by both `from_storage` and `storage_secret`:
-        for feat in [ENCRYPTED, RESERVED, ENCRYPTED | 5] {
+        // must be rejected by both `from_storage` and `storage_secret`; `from_storage_any`
+        // accepts non-reserved encrypted records and rejects RESERVED:
+        for feat in [ENCRYPTED, RESERVED, ENCRYPTED | 5, ENCRYPTED | RESERVED] {
             let poly = data_to_poly(&p.secret, p.birthday, feat);
             let checksum = eval(&poly);
             let mut flagged = s1;
@@ -1232,6 +1282,10 @@ mod tests {
             flagged[30..32].copy_from_slice(&v2.to_le_bytes());
             assert!(Polyseed::from_storage(&flagged).is_err());
             assert!(Polyseed::storage_secret(&flagged).is_none());
+            assert_eq!(
+                Polyseed::from_storage_any(&flagged).is_ok(),
+                feat & RESERVED == 0
+            );
         }
         let mut mask = Zeroizing::new([0u8; 32]);
         pbkdf2_into(b"password", b"POLYSEED mask\0\xff\xff", &mut mask);
@@ -1264,6 +1318,20 @@ mod tests {
         assert!(Polyseed::from_dice(&"1".repeat(61), 213, 5).is_ok());
         assert!(Polyseed::from_dice(&"1".repeat(59), 213, 5).is_err());
         assert!(Polyseed::from_dice(&format!("{}0", "1".repeat(60)), 213, 5).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "encrypted")]
+    fn keygen_panics_on_encrypted_record() {
+        let enc = Polyseed::new_encrypted(&[2u8; 19], 213, 21).unwrap();
+        let _ = enc.keygen(Coin::MONERO);
+    }
+
+    #[test]
+    #[should_panic(expected = "already-encrypted")]
+    fn encode_with_passphrase_panics_on_encrypted_record() {
+        let enc = Polyseed::new_encrypted(&[2u8; 19], 213, 21).unwrap();
+        let _ = enc.encode(Coin::MONERO, Language::ENGLISH, Some(b"pass"));
     }
 
     #[test]

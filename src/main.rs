@@ -42,9 +42,9 @@ enum Slip39Cmd {
         20 words for 16 B, 33 words for 32 B, 59 words for 64 B.\n\
         `--split T/N` makes one threshold group; `--split GT:T/N,...` makes a multi-group set.\n\
         SLIP-39 requires an even secret length between 16 and 128 bytes.\n\
-        Typed `poly:...` input is split as 32-byte `polyseed_store`; its `check` covers the\n\
-        19-byte Polyseed secret, as it does for any valid unencrypted storage input. Other\n\
-        typed keys split their raw secret bytes.\n\n\
+        Typed `poly:...` input is split as 32-byte `polyseed_store`; for unencrypted Polyseed\n\
+        storage its `check` covers the 19-byte secret, while encrypted Polyseed storage and\n\
+        other inputs hash the exact bytes split.\n\n\
         Examples:\n  \
         ./ed25519_seed.py ~/.ssh/id_ed25519 --decrypt | sidecar slip39 split\n  \
         cat master.hex | sidecar slip39 split --split 2/3\n  \
@@ -110,8 +110,8 @@ enum PolyseedCmd {
     #[command(
         override_usage = "sidecar polyseed encode [OPTIONS]",
         after_help = "Accepted input (prompted, piped, or --in FILE):\n  \
-            typed poly:BIRTHDAY:FEATURES:SECRET (optionally NAME=...)\n  \
-            unencrypted 16-word Monero phrase in any supported language\n  \
+            typed poly:BIRTHDAY:FEATURES:SECRET (optionally NAME=...; unencrypted or encrypted)\n  \
+            16-word Monero phrase in any supported language (unencrypted, or encrypted without --passphrase)\n  \
             32-byte polyseed_store as hex/base64/base64url (or raw with --raw)\n  \
             bare 19-byte secret as hex/base64/base64url (or raw with --raw);\n  \
             nonzero top two bits of byte 18 are cleared with a warning\n  \
@@ -157,7 +157,10 @@ enum PolyseedCmd {
     /// Decode a 16-word Polyseed phrase to a typed poly record, derived key, storage or raw entropy
     #[command(
         override_usage = "sidecar polyseed decode [OPTIONS]",
-        after_help = "hex, b64 and binary contain only the 19-byte secret: without separately\n\
+        after_help = "--no-decrypt preserves an encrypted payload for self-describing output\n\
+                      (poly, storage or storage-binary); derived keys/addresses and bare 19-byte\n\
+                      formats (hex, b64, binary) require decryption.\n\
+                      hex, b64 and binary contain only the 19-byte secret: without separately\n\
                       knowing its birthday and features, they are not enough to recover the phrase."
     )]
     Decode {
@@ -170,6 +173,9 @@ enum PolyseedCmd {
         /// Decrypt a passphrase-protected phrase (prompted)
         #[arg(long)]
         passphrase: bool,
+        /// Preserve an encrypted payload without decrypting (poly/storage/storage-binary only)
+        #[arg(long, conflicts_with_all = ["passphrase", "check"])]
+        no_decrypt: bool,
         /// Require the unencrypted secret's 4-hex-digit check value to equal XXXX (catches a wrong passphrase)
         #[arg(long, value_parser = parse_check_hex, value_name = "XXXX")]
         check: Option<String>,
@@ -1353,7 +1359,22 @@ fn polyseed_typed(input: &str) -> Result<Option<sidecar::polyseed::Polyseed>, St
 }
 
 const POLYSEED_TEXT_INPUT_HINT: &str =
-    "Text input can also be a typed poly record or an unencrypted 16-word Monero phrase (with --passphrase, --coin or --language)";
+    "Text input can also be a typed poly record or a 16-word Monero phrase (with --passphrase, --coin or --language)";
+
+fn reject_double_encrypt(
+    p: sidecar::polyseed::Polyseed,
+    passphrase: bool,
+) -> Result<sidecar::polyseed::Polyseed, Error> {
+    if passphrase && p.is_encrypted() {
+        return Err(Error::Code(
+            "Polyseed input is already passphrase-encrypted; omit --passphrase \
+             (or decrypt first with `sidecar polyseed decode --passphrase`)"
+                .into(),
+            2,
+        ));
+    }
+    Ok(p)
+}
 
 /// Parse binary secret input (19-byte raw secret or 32-byte `polyseed_store`
 /// blob) for `polyseed encode`.
@@ -1361,6 +1382,7 @@ fn parse_polyseed_encode_bytes(
     bytes: &[u8],
     birthday: Option<&str>,
     features: Option<u8>,
+    passphrase: bool,
 ) -> Result<sidecar::polyseed::Polyseed, Error> {
     let explicit_meta = birthday.is_some() || features.is_some();
     if bytes.len() == sidecar::polyseed::STORAGE_LEN {
@@ -1371,7 +1393,8 @@ fn parse_polyseed_encode_bytes(
                 2,
             ));
         }
-        return sidecar::polyseed::Polyseed::from_storage(bytes).map_err(Error::Msg);
+        let p = sidecar::polyseed::Polyseed::from_storage_any(bytes).map_err(Error::Msg)?;
+        return reject_double_encrypt(p, passphrase);
     }
     if bytes.len() != sidecar::polyseed::SECRET_LEN {
         return Err(Error::Msg(format!(
@@ -1400,7 +1423,7 @@ fn parse_polyseed_encode_bytes(
 }
 
 /// Parse text secret input for `polyseed encode` (typed `poly` record,
-/// unencrypted 16-word Monero phrase, 32-byte `polyseed_store` hex/base64,
+/// 16-word Monero phrase, 32-byte `polyseed_store` hex/base64,
 /// or bare 19-byte hex/base64 with explicit `--birthday`).
 fn parse_polyseed_encode_text(
     text: &str,
@@ -1419,7 +1442,7 @@ fn parse_polyseed_encode_text(
                 2,
             ));
         }
-        return Ok(p);
+        return reject_double_encrypt(p, passphrase);
     }
     if trimmed.chars().any(char::is_whitespace) {
         if explicit_meta {
@@ -1428,25 +1451,27 @@ fn parse_polyseed_encode_text(
                 2,
             ));
         }
-        let (p, input_lang) = sidecar::polyseed::Polyseed::from_unencrypted_monero_phrase(trimmed)
-            .map_err(|e| match e {
-                sidecar::polyseed::UnencryptedPhraseError::Encrypted => {
-                    Error::Code(e.to_string(), 2)
-                }
-                sidecar::polyseed::UnencryptedPhraseError::Invalid(m) => Error::Msg(m),
-            })?;
+        let (p, input_lang) =
+            sidecar::polyseed::Polyseed::from_monero_phrase_any(trimmed).map_err(Error::Msg)?;
+        let p = reject_double_encrypt(p, passphrase)?;
         if coin == sidecar::polyseed::Coin::MONERO
             && !passphrase
             && (input_lang == language || *p.encode(coin, language, None) == trimmed)
         {
-            return Err(Error::Code(
+            let msg = if p.is_encrypted() {
+                format!(
+                    "input is already an encrypted {} Monero phrase; pass --coin or --language \
+                     (or decrypt with `sidecar polyseed decode --passphrase`)",
+                    language.name
+                )
+            } else {
                 format!(
                     "input is already an unencrypted {} Monero phrase; pass --passphrase, \
-                 --coin or --language (or use `sidecar polyseed decode`)",
+                     --coin or --language (or use `sidecar polyseed decode`)",
                     language.name
-                ),
-                2,
-            ));
+                )
+            };
+            return Err(Error::Code(msg, 2));
         }
         return Ok(p);
     }
@@ -1456,7 +1481,7 @@ fn parse_polyseed_encode_text(
             e.0
         ))
     })?;
-    parse_polyseed_encode_bytes(&bytes, birthday, features)
+    parse_polyseed_encode_bytes(&bytes, birthday, features, passphrase)
 }
 
 fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
@@ -1546,7 +1571,7 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
                         b
                     }
                 };
-                parse_polyseed_encode_bytes(&bytes, birthday.as_deref(), features)?
+                parse_polyseed_encode_bytes(&bytes, birthday.as_deref(), features, passphrase)?
             } else if let Some(path) = &input {
                 let f = fs::File::open(path)
                     .map_err(|e| Error::Msg(format!("cannot read '{}': {e}", path.display())))?;
@@ -1612,10 +1637,11 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
             };
             let phrase = p.encode(coin, language, sp.as_ref().map(|s| s.as_bytes()));
             drop(sp);
-            let check = sidecar::keys::check_bytes(p.secret());
+            let check = (!p.is_encrypted()).then(|| sidecar::keys::check_bytes(p.secret()));
+            let encrypted_out = p.is_encrypted() || passphrase;
             let (y, m) = p.birthday_month();
             let bday = p.birthday;
-            let feat = p.features;
+            let feat = p.features & !sidecar::polyseed::ENCRYPTED;
             drop(p);
             let mut text = Zeroizing::new(String::with_capacity(phrase.len() + 1));
             text.push_str(&phrase);
@@ -1626,8 +1652,9 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
                 None => write_stdout_raw(text.as_bytes()).map_err(Error::Io)?,
             }
             drop(text);
+            let check_suffix = check.map(|c| format!(", check {c}")).unwrap_or_default();
             eprintln!(
-                "{} Polyseed, coin {}, language {}, birthday {bday} ({y:04}-{m:02}), features {feat}, encrypted {passphrase}, check {check}",
+                "{} Polyseed, coin {}, language {}, birthday {bday} ({y:04}-{m:02}), features {feat}, encrypted {encrypted_out}{check_suffix}",
                 if random || dice { "generated" } else { "encoded" },
                 coin.name(),
                 language.name,
@@ -1638,6 +1665,7 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
             coin,
             language,
             passphrase,
+            no_decrypt,
             check: want_check,
             format,
             index,
@@ -1645,6 +1673,16 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
         } => {
             if let Some(p) = &out {
                 refuse_existing(p)?;
+            }
+            let self_describing = matches!(
+                format,
+                PolyFormat::Poly | PolyFormat::Storage | PolyFormat::StorageBinary
+            );
+            if no_decrypt && !self_describing {
+                return Err(Error::Code(
+                    "--no-decrypt requires --format poly, storage or storage-binary".into(),
+                    2,
+                ));
             }
             if index.is_some() && format != PolyFormat::Address {
                 return Err(Error::Code(
@@ -1680,38 +1718,51 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
                             2,
                         ));
                     }
-                    Ok(c) if !passphrase && c.is_encrypted() => {
-                        return Err(Error::Code(
-                            "Polyseed phrase is passphrase-protected; use --passphrase".into(),
-                            2,
-                        ));
+                    Ok(c) if !passphrase && !no_decrypt && c.is_encrypted() => {
+                        let message = if self_describing {
+                            "Polyseed phrase is passphrase-protected; use --passphrase or --no-decrypt"
+                        } else {
+                            "Polyseed phrase is passphrase-protected; use --passphrase"
+                        };
+                        return Err(Error::Code(message.into(), 2));
                     }
                     Ok(c) => break c,
                     Err(e) => retry_or_fail(tty, &e.to_string()).map_err(Error::Io)?,
                 }
             };
-            let sp = if passphrase {
-                Some(prompt_polyseed_passphrase(false).map_err(Error::Io)?)
+            let (p, language, encrypted) = if no_decrypt {
+                checked.finish_no_decrypt()
             } else {
-                None
+                let sp = if passphrase {
+                    Some(prompt_polyseed_passphrase(false).map_err(Error::Io)?)
+                } else {
+                    None
+                };
+                let decoded = checked
+                    .finish(sp.as_ref().map(|s| s.as_bytes()))
+                    .map_err(Error::Msg)?;
+                drop(sp);
+                decoded
             };
-            let (p, language, encrypted) = checked
-                .finish(sp.as_ref().map(|s| s.as_bytes()))
-                .map_err(Error::Msg)?;
-            drop(sp);
-            let check = sidecar::keys::check_bytes(p.secret());
+            if no_decrypt && !encrypted {
+                eprintln!("note: --no-decrypt: phrase is not passphrase-protected; payload was already unencrypted");
+            }
+            let check = (!p.is_encrypted()).then(|| sidecar::keys::check_bytes(p.secret()));
             if let Some(want) = &want_check {
-                if &check != want {
+                let got = check
+                    .as_deref()
+                    .expect("--check conflicts with --no-decrypt");
+                if got != want {
                     drop(p);
                     return Err(Error::Msg(format!(
-                        "check mismatch: decoded check {check}, expected {want} \
+                        "check mismatch: decoded check {got}, expected {want} \
                          (wrong passphrase or wrong phrase); nothing written"
                     )));
                 }
             }
             let (y, m) = p.birthday_month();
             let birthday = p.birthday;
-            let features = p.features;
+            let features = p.features & !sidecar::polyseed::ENCRYPTED;
             let bytes = match format {
                 PolyFormat::Poly => {
                     let mut b = sidecar::keys::encode(&sidecar::keys::Typed {
@@ -1792,8 +1843,9 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
                 None => write_stdout_raw(&bytes).map_err(Error::Io)?,
             }
             drop(bytes);
+            let check_suffix = check.map(|c| format!(", check {c}")).unwrap_or_default();
             eprintln!(
-                "decoded Polyseed, coin {}, language {}, birthday {birthday} ({y:04}-{m:02}), features {features}, encrypted {encrypted}, check {check}",
+                "decoded Polyseed, coin {}, language {}, birthday {birthday} ({y:04}-{m:02}), features {features}, encrypted {encrypted}{check_suffix}",
                 coin.name(),
                 language.name,
             );

@@ -18,7 +18,7 @@ cargo build --release
 
 ## Polyseed
 
-Encode bare entropy, typed `poly` records, official `polyseed_store` data, or an unencrypted Monero phrase:
+Encode bare entropy, typed `poly` records, official `polyseed_store` data, or a Monero phrase:
 
 ```sh
 sidecar polyseed encode
@@ -27,6 +27,8 @@ sidecar polyseed encode --dice --birthday 2026-02
 sidecar polyseed encode --in secret.bin --raw --birthday index:213 --features 0
 sidecar polyseed encode --coin wownero --language pt
 ```
+
+Typed `poly` records, `polyseed_store` payloads, and Monero phrases carry their own birthday and features; when passphrase-encrypted, `polyseed encode` (without `--passphrase`) preserves the encrypted payload directly across formats, languages, or coins. Bare 19-byte secrets require an explicit `--birthday` (such as `--birthday now`).
 
 Dice derivation uses a versioned, binary domain tag:
 
@@ -57,9 +59,10 @@ sidecar polyseed decode --format viewkey
 sidecar polyseed decode --format address --index 0,1
 sidecar polyseed decode --format storage
 sidecar polyseed decode --format binary -o secret.bin
+sidecar polyseed decode --no-decrypt --format storage
 ```
 
-All ten Polyseed languages and named/numeric coin flags are supported. Output formats are `poly`, `key`, `spendkey`, `viewkey`, `address`, `storage`, `storage-binary`, `hex`, `b64`, and `binary`.
+All ten Polyseed languages and named/numeric coin flags are supported. Output formats are `poly`, `key`, `spendkey`, `viewkey`, `address`, `storage`, `storage-binary`, `hex`, `b64`, and `binary`. For a passphrase-protected phrase, `--no-decrypt` preserves the encrypted payload in self-describing formats (`poly`, `storage`, or `storage-binary`, without surfacing a seed check) so it can be split with `slip39` or re-encoded with `polyseed encode`; derived keys/addresses and bare 19-byte formats require `--passphrase`.
 
 The `hex`, `b64`, and `binary` formats contain only the 19-byte secret. Without separately knowing its birthday and features, they are not sufficient to recover the original phrase (re-encoding a bare 19-byte secret requires an explicit `--birthday`); use `poly` or a storage format for self-contained output.
 
@@ -83,7 +86,7 @@ sidecar slip39 combine --b64
 sidecar slip39 combine --binary -o seed.bin
 ```
 
-SLIP-39 secrets must have an even length from 16 through 128 bytes. For typed `poly` input and any valid unencrypted 32-byte `polyseed_store` payload, `slip39 split` and `slip39 combine --check` use the same check as `polyseed encode` and `polyseed decode`: SHA-256 over the 19-byte Polyseed secret, not its storage metadata. Other payloads use the exact bytes split or recovered. Re-encoding the same 19-byte secret with a different birthday or features therefore keeps the same check.
+SLIP-39 secrets must have an even length from 16 through 128 bytes. For unencrypted typed `poly` input and any valid unencrypted 32-byte `polyseed_store` payload, `slip39 split` and `slip39 combine --check` use the same check as `polyseed encode` and `polyseed decode`: SHA-256 over the 19-byte Polyseed secret, not its storage metadata. Encrypted `polyseed_store` payloads and all other inputs hash the exact bytes split or recovered. Re-encoding the same unencrypted 19-byte secret with a different birthday or features therefore keeps the same check.
 
 ## Secret handling
 

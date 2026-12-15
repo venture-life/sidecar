@@ -202,6 +202,144 @@ fn polyseed_sidecar() {
         "{}",
         stderr(&e)
     );
+    // `--no-decrypt` preserves encrypted payloads only for self-describing formats (`poly`,
+    // `storage`, `storage-binary`), omits any Polyseed `check`, and roundtrips cleanly through
+    // SLIP-39 (which hashes the full 32-byte `polyseed_store`) and `polyseed encode`:
+    for format in ["poly", "storage", "storage-binary"] {
+        let protected = run(&["polyseed", "decode", "--format", format], &phrase);
+        assert_eq!(code(&protected), 2);
+        assert!(
+            stderr(&protected).contains(
+                "Polyseed phrase is passphrase-protected; use --passphrase or --no-decrypt"
+            ),
+            "{format}: {}",
+            stderr(&protected)
+        );
+    }
+    for format in [
+        "key", "spendkey", "viewkey", "address", "hex", "b64", "binary",
+    ] {
+        let protected = run(&["polyseed", "decode", "--format", format], &phrase);
+        assert_eq!(code(&protected), 2);
+        assert!(
+            stderr(&protected)
+                .contains("Polyseed phrase is passphrase-protected; use --passphrase\n"),
+            "{format}: {}",
+            stderr(&protected)
+        );
+        let invalid = run(
+            &["polyseed", "decode", "--no-decrypt", "--format", format],
+            &phrase,
+        );
+        assert_eq!(code(&invalid), 2);
+        assert!(
+            stderr(&invalid)
+                .contains("--no-decrypt requires --format poly, storage or storage-binary"),
+            "{format}: {}",
+            stderr(&invalid)
+        );
+    }
+    assert_eq!(
+        code(&run(
+            &["polyseed", "decode", "--no-decrypt", "--check", "0000"],
+            &phrase
+        )),
+        2
+    );
+    let enc_poly_out = run(&["polyseed", "decode", "--no-decrypt"], &phrase);
+    assert_eq!(code(&enc_poly_out), 0, "{}", stderr(&enc_poly_out));
+    let enc_poly_err = stderr(&enc_poly_out);
+    assert!(
+        enc_poly_err.contains("features 5, encrypted true\n") && !enc_poly_err.contains("check"),
+        "{enc_poly_err}"
+    );
+    let encrypted_poly = String::from_utf8(enc_poly_out.stdout).unwrap();
+    assert!(
+        encrypted_poly.starts_with("poly:213:21:"),
+        "{encrypted_poly}"
+    );
+    let enc_storage_out = run(
+        &["polyseed", "decode", "--no-decrypt", "--format", "storage"],
+        &phrase,
+    );
+    assert_eq!(code(&enc_storage_out), 0, "{}", stderr(&enc_storage_out));
+    assert!(!stderr(&enc_storage_out).contains("check"));
+    let encrypted_storage =
+        sidecar::keys::import_bytes(std::str::from_utf8(&enc_storage_out.stdout).unwrap()).unwrap();
+    assert_eq!(&encrypted_storage[..8], b"POLYSEED");
+    assert_eq!(
+        u16::from_le_bytes([encrypted_storage[8], encrypted_storage[9]]),
+        (21 << 10) | 213
+    );
+    let enc_store_file = t.p("encrypted.store");
+    let enc_store_bin = run(
+        &[
+            "polyseed",
+            "decode",
+            "--no-decrypt",
+            "--format",
+            "storage-binary",
+            "-o",
+            &enc_store_file,
+        ],
+        &phrase,
+    );
+    assert_eq!(code(&enc_store_bin), 0, "{}", stderr(&enc_store_bin));
+    assert_eq!(
+        std::fs::read(&enc_store_file).unwrap(),
+        &encrypted_storage[..]
+    );
+    // SLIP-39 on encrypted `poly` / `polyseed_store` checks the whole 32-byte payload:
+    let enc_s39_check = sidecar::keys::check_bytes(&encrypted_storage);
+    assert_ne!(
+        enc_s39_check,
+        sidecar::keys::check_bytes(&encrypted_storage[10..29])
+    );
+    let enc_s39 = run(&["slip39", "split"], &encrypted_poly);
+    assert_eq!(code(&enc_s39), 0, "{}", stderr(&enc_s39));
+    assert!(
+        stderr(&enc_s39).contains(&format!("check {enc_s39_check}")),
+        "{}",
+        stderr(&enc_s39)
+    );
+    let enc_combined = run(
+        &["slip39", "combine", "--check", &enc_s39_check],
+        &String::from_utf8(enc_s39.stdout).unwrap(),
+    );
+    assert_eq!(code(&enc_combined), 0, "{}", stderr(&enc_combined));
+    let enc_storage_hex: String = encrypted_storage
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(enc_combined.stdout, enc_storage_hex.as_bytes());
+    // `polyseed encode` restores the exact encrypted phrase from encrypted `poly` or `polyseed_store`
+    // without prompting for a passphrase and without surfacing a Polyseed `check`:
+    for enc_in in [&encrypted_poly, &format!("{enc_storage_hex}\n")] {
+        let re = run(&["polyseed", "encode"], enc_in);
+        assert_eq!(code(&re), 0, "{}", stderr(&re));
+        assert_eq!(re.stdout, phrase.as_bytes());
+        assert!(
+            stderr(&re).contains("features 5, encrypted true\n") && !stderr(&re).contains("check"),
+            "{}",
+            stderr(&re)
+        );
+        let dbl = run(
+            &["polyseed", "encode", "--passphrase"],
+            &format!("{enc_in}x\nx\n"),
+        );
+        assert_eq!(code(&dbl), 2);
+        assert!(
+            stderr(&dbl).contains("already passphrase-encrypted; omit --passphrase"),
+            "{}",
+            stderr(&dbl)
+        );
+    }
+    let re_raw = run(
+        &["polyseed", "encode", "--in", &enc_store_file, "--raw"],
+        "",
+    );
+    assert_eq!(code(&re_raw), 0, "{}", stderr(&re_raw));
+    assert_eq!(re_raw.stdout, phrase.as_bytes());
     let d = run(
         &["polyseed", "decode", "--passphrase"],
         &format!("{phrase}Cafe\u{301}\n"),
@@ -454,6 +592,19 @@ fn polyseed_sidecar() {
     let e2 = run(&["polyseed", "encode"], &derived_typed);
     assert_eq!(code(&e2), 0, "{}", stderr(&e2));
     let plain_phrase = String::from_utf8(e2.stdout).unwrap();
+    let no_decrypt_plain = run(&["polyseed", "decode", "--no-decrypt"], &plain_phrase);
+    assert_eq!(code(&no_decrypt_plain), 0, "{}", stderr(&no_decrypt_plain));
+    assert_eq!(
+        no_decrypt_plain.stdout,
+        format!("{derived_typed}\n").as_bytes()
+    );
+    assert!(
+        stderr(&no_decrypt_plain).contains(
+            "note: --no-decrypt: phrase is not passphrase-protected; payload was already unencrypted"
+        ) && stderr(&no_decrypt_plain).contains(&format!("check {poly_chk}")),
+        "{}",
+        stderr(&no_decrypt_plain)
+    );
     let d2 = run(&["polyseed", "decode"], &plain_phrase);
     assert_eq!(d2.stdout, format!("{derived_typed}\n").as_bytes());
     assert_eq!(
@@ -537,11 +688,11 @@ fn polyseed_sidecar() {
     );
     let wrong_len_text = run(&["polyseed", "encode"], &"00".repeat(64));
     assert_eq!(code(&wrong_len_text), 1);
-    assert!(stderr(&wrong_len_text).contains("got 64 bytes\nText input can also be a typed poly record or an unencrypted 16-word Monero phrase (with --passphrase, --coin or --language)"), "{}", stderr(&wrong_len_text));
+    assert!(stderr(&wrong_len_text).contains("got 64 bytes\nText input can also be a typed poly record or a 16-word Monero phrase (with --passphrase, --coin or --language)"), "{}", stderr(&wrong_len_text));
     let bad_text = run(&["polyseed", "encode"], "not-hex-or-base64!");
     assert_eq!(code(&bad_text), 1);
     assert!(
-        stderr(&bad_text).contains("neither hex nor base64\nText input can also be a typed poly record or an unencrypted 16-word Monero phrase (with --passphrase, --coin or --language)"),
+        stderr(&bad_text).contains("neither hex nor base64\nText input can also be a typed poly record or a 16-word Monero phrase (with --passphrase, --coin or --language)"),
         "{}",
         stderr(&bad_text)
     );
@@ -686,26 +837,65 @@ fn polyseed_sidecar() {
         )),
         2
     );
-    let encrypted_input = run(&["polyseed", "encode"], &phrase);
-    assert_eq!(code(&encrypted_input), 2);
+    // Encrypted Monero phrase: no-op Monero English -> Monero English is refused, double-encrypt
+    // is refused, while translating coin/language preserves the encrypted payload without
+    // prompting for the passphrase or surfacing a Polyseed `check`:
+    let encrypted_noop = run(&["polyseed", "encode"], &phrase);
+    assert_eq!(code(&encrypted_noop), 2);
     assert!(
-        stderr(&encrypted_input)
-            .contains("decrypt first with `sidecar polyseed decode --passphrase`"),
+        stderr(&encrypted_noop).contains("already an encrypted English Monero phrase"),
         "{}",
-        stderr(&encrypted_input)
+        stderr(&encrypted_noop)
     );
     assert!(
-        !stderr(&encrypted_input).contains("try again"),
+        !stderr(&encrypted_noop).contains("try again"),
         "{}",
-        stderr(&encrypted_input)
+        stderr(&encrypted_noop)
     );
+    let encrypted_double = run(
+        &["polyseed", "encode", "--passphrase"],
+        &format!("{phrase}x\nx\n"),
+    );
+    assert_eq!(code(&encrypted_double), 2);
+    assert!(
+        stderr(&encrypted_double).contains("already passphrase-encrypted; omit --passphrase"),
+        "{}",
+        stderr(&encrypted_double)
+    );
+    let enc_aeon_es = run(
+        &["polyseed", "encode", "--coin", "aeon", "--language", "es"],
+        &phrase,
+    );
+    assert_eq!(code(&enc_aeon_es), 0, "{}", stderr(&enc_aeon_es));
+    assert!(
+        stderr(&enc_aeon_es).contains("features 5, encrypted true\n")
+            && !stderr(&enc_aeon_es).contains("check"),
+        "{}",
+        stderr(&enc_aeon_es)
+    );
+    let enc_aeon_dec = run(
+        &[
+            "polyseed",
+            "decode",
+            "--coin",
+            "aeon",
+            "--language",
+            "es",
+            "--passphrase",
+            "--check",
+            &poly_chk,
+        ],
+        &format!("{}Café\n", String::from_utf8(enc_aeon_es.stdout).unwrap()),
+    );
+    assert_eq!(code(&enc_aeon_dec), 0, "{}", stderr(&enc_aeon_dec));
+    assert_eq!(enc_aeon_dec.stdout, format!("{typed}\n").as_bytes());
 
     let help = run(&["polyseed", "encode", "--help"], "");
     assert_eq!(code(&help), 0, "{}", stderr(&help));
     let help_text = String::from_utf8(help.stdout).unwrap();
     for expected in [
         "typed poly:BIRTHDAY:FEATURES:SECRET",
-        "unencrypted 16-word Monero phrase",
+        "16-word Monero phrase",
         "32-byte polyseed_store",
         "bare 19-byte secret",
         "--random generates a fresh secret",
