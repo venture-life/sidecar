@@ -24,14 +24,13 @@ const MASTER_HMAC_KEY: &[u8] = b"Symmetric key seed";
 /// - **Master path (`m/label1/label2/...`, `is_master() == true`):** starts from
 ///   a `16..=128`-byte master seed (`HMAC-SHA512("Symmetric key seed", S)`).
 ///   Bare `"m"` is rejected so the root node is never emitted accidentally.
-/// - **Relative path (`label1/label2/...`, no leading `m/`, `is_master() == false`):**
-///   starts directly from a 32-byte SLIP-0021 chaining key `I_L` produced by
-///   `--delegate`, so `derive_from_chain(derive_chain(S, "m/a"), "b") == derive(S, "m/a/b")`.
+/// - **Relative path (`./label1/label2/...`, `is_master() == false`):** starts
+///   directly from a 32-byte SLIP-0021 chaining key `I_L` produced by
+///   `--delegate`, so `derive(derive_chain(S, "m/a"), "./b") == derive(S, "m/a/b")`.
 ///
 /// `/` separates segments; `\/` and `\\` represent a literal `/` and `\` inside
-/// a label. If the first label of a relative path is literally `"m"`, write
-/// `\m` (`\m/...`) to distinguish it from the master prefix `m/`. Empty
-/// segments and ASCII control characters (`0x00..=0x1f`, `0x7f`) are rejected.
+/// a label. Empty segments and ASCII control characters (`0x00..=0x1f`, `0x7f`)
+/// are rejected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Path {
     master: bool,
@@ -40,24 +39,21 @@ pub struct Path {
 
 impl Path {
     pub fn parse(s: &str) -> Result<Path, String> {
-        if s.is_empty() {
+        if s == "m" || s == "." {
             return Err(
-                "SLIP-0021 path must not be empty (use m/label... for a master seed, or label... for a delegated chaining key)"
+                "SLIP-0021 path must include at least one label after 'm/' or './' (e.g. m/polyseed/0 or ./laptop)"
                     .into(),
             );
         }
-        if s == "m" {
+        let (master, rest) = if let Some(r) = s.strip_prefix("m/") {
+            (true, r)
+        } else if let Some(r) = s.strip_prefix("./") {
+            (false, r)
+        } else {
             return Err(
-                "SLIP-0021 master path must include at least one label after 'm/' (e.g. m/polyseed/0)"
+                "SLIP-0021 path must start with 'm/' (master seed) or './' (delegated chaining key)"
                     .into(),
             );
-        }
-        if s.starts_with('/') {
-            return Err("SLIP-0021 path must not start with '/'".into());
-        }
-        let (master, rest) = match s.strip_prefix("m/") {
-            Some(r) => (true, r),
-            None => (false, s),
         };
         if rest.chars().any(|c| c.is_ascii_control()) {
             return Err("SLIP-0021 path must not contain ASCII control characters".into());
@@ -65,14 +61,10 @@ impl Path {
         let mut labels = Vec::new();
         let mut cur = String::new();
         let mut chars = rest.chars();
-        let mut at_first_char = !master;
         while let Some(c) = chars.next() {
-            let first = at_first_char;
-            at_first_char = false;
             match c {
                 '\\' => match chars.next() {
                     Some(esc @ ('/' | '\\')) => cur.push(esc),
-                    Some('m') if first => cur.push('m'),
                     Some(other) => {
                         return Err(format!(
                             "SLIP-0021 path has invalid escape '\\{other}' (only '\\/' and '\\\\' are supported)"
@@ -106,21 +98,12 @@ impl Path {
         &self.labels
     }
 
-    /// Canonical path string (`m/...` for master paths, relative `...` for
-    /// chaining-key paths, with `/`, `\`, and leading literal `m` escaped).
+    /// Canonical path string (`m/...` for master paths, `./...` for relative
+    /// chaining-key paths, with `/` and `\` escaped inside labels).
     pub fn canonical(&self) -> String {
-        let mut out = String::new();
-        if self.master {
-            out.push('m');
-        }
-        for (idx, l) in self.labels.iter().enumerate() {
-            if self.master || idx > 0 {
-                out.push('/');
-            }
-            if !self.master && idx == 0 && l == "m" {
-                out.push_str(r"\m");
-                continue;
-            }
+        let mut out = String::from(if self.master { "m" } else { "." });
+        for l in &self.labels {
+            out.push('/');
             for c in l.chars() {
                 if matches!(c, '/' | '\\') {
                     out.push('\\');
@@ -193,7 +176,7 @@ fn derive_node_raw(input: &[u8], path: &Path) -> Result<Box<Zeroizing<[u8; 64]>>
         if input.len() != KEY_LEN {
             return Err(format!(
                 "SLIP-0021 delegated chaining key is {} bytes; relative path '{}' requires exactly {KEY_LEN} bytes \
-                 (or prefix the path with 'm/' to derive from a master seed)",
+                 (use 'm/...' instead of './...' for a master seed)",
                 input.len(),
                 path.canonical()
             ));
@@ -328,25 +311,44 @@ mod tests {
         assert_eq!(p.labels(), &["a/b", r"c\d", " trailing space "]);
         assert_eq!(p.canonical(), r"m/a\/b/c\\d/ trailing space ");
 
-        let rel = Path::parse(r"ssh/a\/b/laptop").unwrap();
+        let rel = Path::parse(r"./ssh/a\/b/laptop").unwrap();
         assert!(!rel.is_master());
         assert_eq!(rel.labels(), &["ssh", "a/b", "laptop"]);
-        assert_eq!(rel.canonical(), r"ssh/a\/b/laptop");
+        assert_eq!(rel.canonical(), r"./ssh/a\/b/laptop");
 
-        let rel_m = Path::parse(r"\m/laptop").unwrap();
+        let rel_m = Path::parse("./m/laptop").unwrap();
         assert!(!rel_m.is_master());
         assert_eq!(rel_m.labels(), &["m", "laptop"]);
-        assert_eq!(rel_m.canonical(), r"\m/laptop");
+        assert_eq!(rel_m.canonical(), "./m/laptop");
         assert_eq!(Path::parse(&rel_m.canonical()).unwrap(), rel_m);
 
-        let rel_single_m = Path::parse(r"\m").unwrap();
-        assert!(!rel_single_m.is_master());
-        assert_eq!(rel_single_m.labels(), &["m"]);
-        assert_eq!(rel_single_m.canonical(), r"\m");
+        let rel_dot = Path::parse("././laptop").unwrap();
+        assert!(!rel_dot.is_master());
+        assert_eq!(rel_dot.labels(), &[".", "laptop"]);
 
         for bad in [
-            "", "m", "m/", "/m/a", "/laptop", "m//a", "a//b", "m/a//b", "m/a/", "a/", r"m/a\",
-            r"a\", r"m/\m", r"a/\m", r"m/a\nb", "m/a\nb", "m/a\0b", "m/a\x7fb",
+            "",
+            "m",
+            ".",
+            "m/",
+            "./",
+            "laptop",
+            "polyseed/0",
+            "/m/a",
+            "/laptop",
+            "m//a",
+            ".//a",
+            "m/a//b",
+            "./a//b",
+            "m/a/",
+            "./a/",
+            r"m/a\",
+            r"./a\",
+            r"./\m",
+            r"m/a\nb",
+            "m/a\nb",
+            "m/a\0b",
+            "m/a\x7fb",
         ] {
             assert!(Path::parse(bad).is_err(), "expected error for {bad:?}");
         }
@@ -363,22 +365,22 @@ mod tests {
         let ssh_chain = derive_chain(&seed, &Path::parse("m/ssh").unwrap()).unwrap();
         let ssh_output = derive(&seed, &Path::parse("m/ssh").unwrap()).unwrap();
         assert_ne!(&ssh_chain[..], &ssh_output[..]);
-        let delegated = derive(&ssh_chain[..], &Path::parse("laptop").unwrap()).unwrap();
+        let delegated = derive(&ssh_chain[..], &Path::parse("./laptop").unwrap()).unwrap();
         assert_eq!(&delegated[..], &direct[..]);
 
-        // Multi-hop delegation (`m/a` -> `b` -> `c` == `m/a/b/c`):
+        // Multi-hop delegation (`m/a` -> `./b` -> `./c` == `m/a/b/c`):
         let full3 = derive(&seed, &Path::parse("m/a/b/c").unwrap()).unwrap();
         let c1 = derive_chain(&seed, &Path::parse("m/a").unwrap()).unwrap();
-        let c2 = derive_chain(&c1[..], &Path::parse("b").unwrap()).unwrap();
-        let leaf3 = derive(&c2[..], &Path::parse("c").unwrap()).unwrap();
+        let c2 = derive_chain(&c1[..], &Path::parse("./b").unwrap()).unwrap();
+        let leaf3 = derive(&c2[..], &Path::parse("./c").unwrap()).unwrap();
         assert_eq!(&leaf3[..], &full3[..]);
 
-        // Official SLIP-0021 vector via delegation (`m/SLIP-0021` -> `Master encryption key`):
+        // Official SLIP-0021 vector via delegation (`m/SLIP-0021` -> `./Master encryption key`):
         let s_vec = unhex("000102030405060708090a0b0c0d0e0f");
         let chain_vec = derive_chain(&s_vec, &Path::parse("m/SLIP-0021").unwrap()).unwrap();
         let enc_vec = derive(
             &chain_vec[..],
-            &Path::parse("Master encryption key").unwrap(),
+            &Path::parse("./Master encryption key").unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -390,7 +392,7 @@ mod tests {
     #[test]
     fn seed_bounds_and_polyseed_storage_guard() {
         let path = Path::parse("m/polyseed/0").unwrap();
-        let rel = Path::parse("polyseed/0").unwrap();
+        let rel = Path::parse("./polyseed/0").unwrap();
         assert!(derive(&[0u8; 15], &path).is_err());
         assert!(derive(&[0u8; 16], &path).is_ok());
         assert!(derive(&[0u8; 19], &path).is_ok());

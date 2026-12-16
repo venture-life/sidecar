@@ -40,17 +40,17 @@ enum Cmd {
     override_usage = "sidecar slip21 --path <PATH> [OPTIONS]",
     after_help = "Implements SLIP-0021 (HMAC-SHA512, key \"Symmetric key seed\", 0x00 || label).\n\
     Master paths (`m/label1/...`) read a 16..=128 B master seed.\n\
-    Relative paths (`label1/...`, without `m/`) read a 32 B delegated chaining key\n\
-    from `--delegate`, so `m/a` (--delegate) -> `b` equals `m/a/b`.\n\
+    Relative paths (`./label1/...`) read a 32 B delegated chaining key\n\
+    from `--delegate`, so `m/a` (--delegate) -> `./b` equals `m/a/b`.\n\
     32-byte Polyseed storage records and poly/totp typed keys are refused as inputs.\n\
-    Escape literal '/' or '\\' inside a label as '\\/' and '\\\\' (and leading literal 'm' as '\\m').\n\n\
+    Escape literal '/' or '\\' inside a label as '\\/' and '\\\\'.\n\n\
     Examples:\n  \
     sidecar slip39 combine | sidecar slip21 --path m/ssh/laptop\n  \
     sidecar slip21 --path \"m/SLIP-0021/Master encryption key\"\n  \
-    sidecar slip21 --path m/ssh --delegate | sidecar slip21 --path laptop"
+    sidecar slip21 --path m/ssh --delegate | sidecar slip21 --path ./laptop"
 )]
 struct Slip21Args {
-    /// Path: `m/label1/...` from a master seed, or relative `label1/...` from a `--delegate` chaining key
+    /// Path: `m/label1/...` from a master seed, or `./label1/...` from a `--delegate` chaining key
     #[arg(long, value_parser = sidecar::slip21::Path::parse, value_name = "PATH")]
     path: sidecar::slip21::Path,
     /// Output the 32-byte chaining key I_L (for relative-path subtree delegation) instead of the output key I_R
@@ -173,7 +173,7 @@ enum PolyseedCmd {
             nonzero top two bits of byte 18 are cleared with a warning\n  \
             --random generates a fresh secret instead of reading input\n  \
             --dice hashes 60 or more six-sided-dice rolls into a secret\n  \
-            --slip21 PATH derives a secret via SLIP-0021 (`m/...` master seed, or relative chaining key)\n\n\
+            --slip21 PATH derives a secret via SLIP-0021 (`m/...` master seed, or `./...` chaining key)\n\n\
             Phrase, typed and storage inputs carry their own birthday/features;\n\
             --birthday/--features apply only to bare secrets, --slip21, --random and --dice.\n\
             Bare 19-byte secrets and --slip21 require an explicit --birthday (e.g. --birthday now);\n\
@@ -195,7 +195,7 @@ enum PolyseedCmd {
         /// Encrypt the phrase with a prompted Polyseed passphrase (typed twice)
         #[arg(long)]
         passphrase: bool,
-        /// Derive the 150-bit secret via SLIP-0021 at PATH (`m/...` from master seed, or relative from `--delegate` key)
+        /// Derive the 150-bit secret via SLIP-0021 at PATH (`m/...` from master seed, or `./...` from `--delegate` key)
         #[arg(long, value_parser = sidecar::slip21::Path::parse, value_name = "PATH", conflicts_with_all = ["random", "dice"])]
         slip21: Option<sidecar::slip21::Path>,
         /// Generate a fresh random 150-bit Polyseed secret (no stdin / --in)
@@ -1481,7 +1481,7 @@ fn read_slip21_input(
         } else if bytes.len() != KEY_LEN {
             return Err(format!(
                 "chaining key is {} bytes; relative path '{}' requires a {KEY_LEN}-byte `--delegate` key \
-                 (or prefix the path with 'm/' for a master seed)",
+                 (use 'm/...' instead of './...' for a master seed)",
                 bytes.len(),
                 path.canonical()
             ));
@@ -1519,7 +1519,7 @@ fn read_slip21_input(
             } else {
                 format!(
                     "chaining key exceeds {KEY_LEN} bytes (relative path '{}' requires {KEY_LEN} bytes; \
-                     prefix with 'm/' for a master seed)",
+                     use 'm/...' instead of './...' for a master seed)",
                     path.canonical()
                 )
             }));

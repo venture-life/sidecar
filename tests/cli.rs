@@ -1298,7 +1298,8 @@ fn slip21_sidecar_and_polyseed_derivation() {
 
     // Invalid paths, lengths, and flags fail cleanly:
     for bad_path in [
-        "", "m", "m/", "/m/0", "/0", "m//0", "0//1", "m/0/", "0/", r"m/\m", r"m/a\nb", r"m/a\",
+        "", "m", ".", "m/", "./", "laptop", "0/1", "/m/0", "/0", "m//0", ".//0", "m/0/", "./0/",
+        r"m/a\nb", r"m/a\",
     ] {
         assert_eq!(
             code(&run(&["slip21", "--path", bad_path], "")),
@@ -1328,28 +1329,28 @@ fn slip21_sidecar_and_polyseed_derivation() {
         code(&run(&["slip21", "--path", "m/0"], &"00".repeat(129))),
         1
     );
-    // Relative path requires an exact 32-byte chaining key (and still rejects 32 B `polyseed_store`):
+    // Relative path (`./...`) requires an exact 32-byte chaining key (and still rejects 32 B `polyseed_store`):
     assert_eq!(
         code(&run(
-            &["slip21", "--path", "laptop"],
+            &["slip21", "--path", "./laptop"],
             &format!("{seed_hex}\n")
         )),
         1
     );
     assert_eq!(
-        code(&run(&["slip21", "--path", "laptop"], &"00".repeat(64))),
+        code(&run(&["slip21", "--path", "./laptop"], &"00".repeat(64))),
         1
     );
     assert_eq!(
         code(&run(
-            &["slip21", "--path", "laptop"],
+            &["slip21", "--path", "./laptop"],
             &format!("{poly_store_hex}\n")
         )),
         1
     );
 
-    // Subtree delegation (`--delegate` + relative path):
-    // `m/ssh` (--delegate) -> `laptop` equals `m/ssh/laptop` bit-for-bit!
+    // Subtree delegation (`--delegate` + `./...` relative path):
+    // `m/ssh` (--delegate) -> `./laptop` equals `m/ssh/laptop` bit-for-bit!
     let toy_seed = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
     let direct_laptop = run(
         &["slip21", "--path", "m/ssh/laptop"],
@@ -1372,13 +1373,13 @@ fn slip21_sidecar_and_polyseed_derivation() {
         stderr(&ssh_delegate)
     );
     let delegated_laptop = run(
-        &["slip21", "--path", "laptop"],
+        &["slip21", "--path", "./laptop"],
         &String::from_utf8_lossy(&ssh_delegate.stdout),
     );
     assert_eq!(code(&delegated_laptop), 0, "{}", stderr(&delegated_laptop));
     assert_eq!(delegated_laptop.stdout, direct_laptop.stdout);
 
-    // Delegated chaining key also works directly with `polyseed encode --slip21 <rel_path>`:
+    // Delegated chaining key also works directly with `polyseed encode --slip21 ./<rel_path>`:
     let direct_poly = run(
         &[
             "polyseed",
@@ -1396,7 +1397,7 @@ fn slip21_sidecar_and_polyseed_derivation() {
             "polyseed",
             "encode",
             "--slip21",
-            "wallet0",
+            "./wallet0",
             "--birthday",
             "2026-02",
         ],
