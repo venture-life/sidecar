@@ -429,10 +429,13 @@ impl Polyseed {
         EPOCH + u64::from(self.birthday) * TIME_STEP
     }
 
-    /// Exact 1-to-1 `(year, month)` (`2021-11` ..= `2107-02`) for this
-    /// birthday index, evaluated at the midpoint of its step.
-    pub fn birthday_month(&self) -> (i32, u32) {
-        birthday_month(self.birthday)
+    /// Decoded `(year, month, day, hour, minute)` UTC timestamp for this
+    /// birthday index (`EPOCH + birthday * TIME_STEP`).
+    pub fn birthday_utc(&self) -> (i32, u32, u32, u32, u32) {
+        let t = self.birthday_time();
+        let (y, m, d) = birthday_date(t);
+        let rem = (t % 86_400) as u32;
+        (y, m, d, rem / 3_600, (rem % 3_600) / 60)
     }
 
     /// Standard `polyseed_keygen` 32-byte wallet root seed for `coin`:
@@ -876,7 +879,7 @@ fn crypt(secret: &mut [u8; SECRET_LEN], features: &mut u8, passphrase: &[u8]) {
 
 pub fn birthday_from_time(time: u64) -> Res<u16> {
     if time < EPOCH {
-        return Err("Polyseed birthday is before 2021-11-01".into());
+        return Err("Polyseed birthday is before 2021-11-01 12:00 UTC".into());
     }
     let index = (time - EPOCH) / TIME_STEP;
     if index > 1023 {
@@ -885,6 +888,11 @@ pub fn birthday_from_time(time: u64) -> Res<u16> {
     Ok(index as u16)
 }
 
+/// Map a calendar date (`2021-11-01` ..= `2107-03-03`) at `00:00:00 UTC` to its
+/// Polyseed birthday index `0..=1023`, clamping `2021-11-01` (whose midnight UTC
+/// precedes `EPOCH` by 12 hours) to `0` so the decoded birthday never exceeds
+/// the start of the given UTC date (except `2021-11-01` itself, which starts at
+/// `EPOCH = 2021-11-01 12:00:00 UTC`).
 pub fn birthday_from_date(year: i32, month: u32, day: u32) -> Res<u16> {
     if !(2021..=2107).contains(&year) {
         return Err("Polyseed birthday year must be 2021..=2107".into());
@@ -910,6 +918,9 @@ pub fn birthday_from_date(year: i32, month: u32, day: u32) -> Res<u16> {
     {
         return Err("invalid Polyseed birthday date".into());
     }
+    if (year, month, day) == (2021, 11, 1) {
+        return Ok(0);
+    }
     let y = year - i32::from(month <= 2);
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -917,26 +928,23 @@ pub fn birthday_from_date(year: i32, month: u32, day: u32) -> Res<u16> {
     let doy = (153 * mp + 2) / 5 + day as i32 - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    birthday_from_time((days as i64 * 86_400 + 43_200) as u64)
+    if days < 0 {
+        return Err("Polyseed birthday is before 2021-11-01".into());
+    }
+    birthday_from_time((days as u64) * 86_400)
 }
 
-/// Map a calendar month (`2021-11` ..= `2107-02`) to its unique Polyseed
-/// birthday index `0..=1023`.
+/// Map a calendar month (`2021-11` ..= `2107-03`) to the Polyseed birthday
+/// index at `YYYY-MM-01 00:00:00 UTC`, ensuring the decoded birthday is on or
+/// before the start of that month (clamped to `EPOCH` for `2021-11`).
 pub fn birthday_from_month(year: i32, month: u32) -> Res<u16> {
     if !(1..=12).contains(&month) {
         return Err("invalid Polyseed birthday month".into());
     }
-    if (year, month) < (2021, 11) || (year, month) > (2107, 2) {
-        return Err("Polyseed birthday month must be 2021-11..=2107-02".into());
+    if (year, month) < (2021, 11) || (year, month) > (2107, 3) {
+        return Err("Polyseed birthday month must be 2021-11..=2107-03".into());
     }
-    birthday_from_date(year, month, 15)
-}
-
-/// Exact 1-to-1 `(year, month)` for `index` (`0..=1023` ↔ `2021-11..=2107-02`),
-/// evaluated at the midpoint of the step (`EPOCH + index * TIME_STEP + TIME_STEP / 2`).
-pub fn birthday_month(index: u16) -> (i32, u32) {
-    let (y, m, _) = birthday_date(EPOCH + u64::from(index) * TIME_STEP + TIME_STEP / 2);
-    (y, m)
+    birthday_from_date(year, month, 1)
 }
 
 pub fn birthday_date(time: u64) -> (i32, u32, u32) {
@@ -1351,6 +1359,13 @@ mod tests {
     #[test]
     fn birthday() {
         assert_eq!(birthday_from_date(2021, 11, 1).unwrap(), 0);
+        assert_eq!(birthday_from_month(2021, 11).unwrap(), 0);
+        assert_eq!(birthday_from_month(2026, 2).unwrap(), 51);
+        assert_eq!(birthday_from_month(2026, 3).unwrap(), 51);
+        assert_eq!(birthday_from_month(2026, 12).unwrap(), 60);
+        assert_eq!(birthday_from_month(2107, 3).unwrap(), 1023);
+        assert_eq!(birthday_from_date(2107, 3, 3).unwrap(), 1023);
+        assert!(birthday_from_date(2107, 3, 4).is_err());
         let p = birthday_from_time(EPOCH + 213 * TIME_STEP).unwrap();
         assert_eq!(p, 213);
         assert_eq!(birthday_date(EPOCH), (2021, 11, 1));
@@ -1359,22 +1374,32 @@ mod tests {
         assert_eq!(birthday_date(EPOCH + 1023 * TIME_STEP), (2107, 2, 1));
         assert!(birthday_from_time(EPOCH + 1024 * TIME_STEP).is_err());
         assert!(birthday_from_month(2021, 10).is_err());
-        assert!(birthday_from_month(2107, 3).is_err());
+        assert!(birthday_from_month(2107, 4).is_err());
         assert!(birthday_from_month(2025, 0).is_err());
         assert!(birthday_from_month(2025, 13).is_err());
-        // Exact 1-to-1 bijection across all 1024 indices <-> calendar months 2021-11..=2107-02:
-        let (mut want_y, mut want_m) = (2021, 11);
-        for idx in 0..=1023u16 {
-            let (y, m) = birthday_month(idx);
-            assert_eq!((y, m), (want_y, want_m), "index {idx}");
-            assert_eq!(birthday_from_month(y, m).unwrap(), idx, "{y:04}-{m:02}");
-            want_m += 1;
-            if want_m == 13 {
-                want_m = 1;
-                want_y += 1;
+        let p213 = Polyseed::new(&[0u8; 19], 213, 0).unwrap();
+        assert_eq!(p213.birthday_utc(), (2039, 8, 2, 13, 18));
+        // Floor invariant: for every valid YYYY-MM after 2021-11, the decoded
+        // birthday timestamp is <= YYYY-MM-01 00:00:00 UTC.
+        let (mut y, mut m) = (2021, 12);
+        while (y, m) <= (2107, 3) {
+            let idx = birthday_from_month(y, m).unwrap();
+            assert_eq!(birthday_from_date(y, m, 1).unwrap(), idx);
+            let decoded = EPOCH + u64::from(idx) * TIME_STEP;
+            let (dy, dm, dd) = birthday_date(decoded);
+            assert!(
+                (dy, dm, dd) <= (y, m, 1),
+                "{y:04}-{m:02} -> idx {idx} decoded to {dy:04}-{dm:02}-{dd:02}"
+            );
+            if (dy, dm, dd) == (y, m, 1) {
+                assert_eq!(decoded % 86_400, 0);
+            }
+            m += 1;
+            if m == 13 {
+                m = 1;
+                y += 1;
             }
         }
-        assert_eq!((want_y, want_m), (2107, 3));
     }
 
     #[test]

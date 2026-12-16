@@ -64,10 +64,12 @@ def main():
     salt[16:20] = coin.to_bytes(4, "little")
     salt[20:24] = birthday.to_bytes(4, "little")
     salt[24:28] = features.to_bytes(4, "little")
-
+    
+    
     key = hashlib.pbkdf2_hmac(
         "sha256", password, bytes(salt), 10_000, dklen=32
     )
+    print(secret.hex())
     print(key.hex())
 
 

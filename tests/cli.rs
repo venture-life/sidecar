@@ -309,7 +309,11 @@ fn polyseed_sidecar() {
     assert_eq!(code(&e), 0, "{}", stderr(&e));
     let phrase = String::from_utf8(e.stdout.clone()).unwrap();
     assert_eq!(phrase.split_whitespace().count(), 16);
-    assert!(stderr(&e).contains("birthday 213"));
+    assert!(
+        stderr(&e).contains("birthday index:213 (2039-08-02 13:18 UTC)"),
+        "{}",
+        stderr(&e)
+    );
     assert!(
         stderr(&e).contains("features 5, encrypted true, check"),
         "{}",
@@ -594,7 +598,7 @@ fn polyseed_sidecar() {
         "ephem\nephem\n",
     );
     assert_eq!(code(&rnd), 0, "{}", stderr(&rnd));
-    assert!(stderr(&rnd).contains("generated Polyseed, coin monero, language English, birthday 51 (2026-02), features 3, encrypted true"), "{}", stderr(&rnd));
+    assert!(stderr(&rnd).contains("generated Polyseed, coin monero, language English, birthday index:51 (2026-01-31 18:44 UTC), features 3, encrypted true"), "{}", stderr(&rnd));
     let rnd_phrase = String::from_utf8(rnd.stdout).unwrap();
     let rnd_dec = run(
         &["polyseed", "decode", "--passphrase"],
@@ -891,6 +895,32 @@ fn polyseed_sidecar() {
         code(&run(&["polyseed", "encode", "--features", "05"], "")),
         2
     );
+    // `--birthday YYYY-MM` and `--birthday YYYY-MM-DD` evaluate at 00:00 UTC (clamping 2021-11-01 to 0):
+    for (bday_arg, want_err) in [
+        ("2021-11", "birthday index:0 (2021-11-01 12:00 UTC)"),
+        ("2021-11-01", "birthday index:0 (2021-11-01 12:00 UTC)"),
+        ("2026-12", "birthday index:60 (2026-11-01 17:06 UTC)"),
+        ("2026-12-01", "birthday index:60 (2026-11-01 17:06 UTC)"),
+    ] {
+        let out = run(
+            &[
+                "polyseed",
+                "encode",
+                "--in",
+                &raw_file,
+                "--raw",
+                "--birthday",
+                bday_arg,
+            ],
+            "",
+        );
+        assert_eq!(code(&out), 0, "{bday_arg}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains(want_err),
+            "{bday_arg}: {}",
+            stderr(&out)
+        );
+    }
     // Overlong NFKD passphrase (>= 576 bytes) rejected:
     let long_pp = "a".repeat(576);
     let overlong_pp = run(
@@ -1499,7 +1529,7 @@ fn slip21_sidecar_and_polyseed_derivation() {
     let want_poly_chk = sidecar::keys::check_bytes(&want_secret);
     assert!(
         stderr(&poly_from_s21).contains(&format!(
-            "derived Polyseed, coin monero, language English, birthday 51 (2026-02), features 3, encrypted false, check {want_poly_chk}"
+            "derived Polyseed, coin monero, language English, birthday index:51 (2026-01-31 18:44 UTC), features 3, encrypted false, check {want_poly_chk}"
         )),
         "{}",
         stderr(&poly_from_s21)

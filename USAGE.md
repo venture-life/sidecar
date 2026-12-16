@@ -24,7 +24,7 @@ sidecar slip39 split --random --split 2/3 --passphrase -o master.shares
 sidecar slip39 split --dice --split 2/3 --passphrase -o master.shares
 ```
 
-Record the printed `check XXXX` alongside the shares, plus the public metadata for each derived child (for Polyseed: its SLIP-0021 path, `--birthday YYYY-MM`, and any non-zero `--features`).
+Record the printed `check XXXX` alongside the shares, plus the public metadata for each derived child (for Polyseed: its SLIP-0021 path, the printed `index:N` or `--birthday` value, and any non-zero `--features`).
 
 Derive Polyseed wallet #0 and #1 directly from the shares without writing the master seed to disk:
 
@@ -255,7 +255,7 @@ print("Polyseed check: ", hashlib.sha256(polyseed_secret).hexdigest()[:4])
 
 ### 4. Deriving the 32-byte Wallet Root Key (`polyseed_keygen`) Without a Polyseed Library
 
-Once you have the 19-byte unencrypted `polyseed_secret` (from SLIP-0021, dice, or bytes `10..29` of an unencrypted 32-byte `polyseed_store` record), plus `coin` (`0` = Monero), `birthday` index (`0..1023`, where `2021-11` is `0` and each calendar month increments by `1`: `(year - 2021) * 12 + (month - 11)`), and user `features` (`0..7`), you can run `scripts/polyseed_keygen.py` or this standalone snippet:
+Once you have the 19-byte unencrypted `polyseed_secret` (from SLIP-0021, dice, or bytes `10..29` of an unencrypted 32-byte `polyseed_store` record), plus `coin` (`0` = Monero), `birthday` index (`0..1023`, printed as `index:N` by `sidecar`: `(timestamp - 1635768000) // 2629746`, clamped to `0` for `2021-11-01`), and user `features` (`0..7`), you can run `scripts/polyseed_keygen.py` or this standalone snippet:
 
 ```python
 import hashlib
@@ -273,7 +273,7 @@ import hashlib
 # polyseed_secret = polyseed_secret[:18] + bytes([polyseed_secret[18] & 0x3F])
 
 coin = 0          # Monero = 0, Aeon = 1, Wownero = 2, Beldex = 3
-birthday = 51     # e.g. 2026-02 -> (2026 - 2021) * 12 + (2 - 11) = 51
+birthday = 51     # e.g. --birthday 2026-02 (2026-02-01 00:00 UTC) -> index:51
 features = 0      # user features 0..7
 
 password = polyseed_secret.ljust(32, b"\0")
