@@ -24,7 +24,9 @@ sidecar slip39 split --random --split 2/3 --passphrase -o master.shares
 sidecar slip39 split --dice --split 2/3 --passphrase -o master.shares
 ```
 
-Record the printed `check XXXX` alongside the shares, plus the public metadata for each derived child (for Polyseed: its SLIP-0021 path, `--birthday YYYY-MM`, and any non-zero `--features`).
+Record the printed `check XXXX` alongside the shares, plus the public metadata for each derived child (for Polyseed: its SLIP-0021 path, `--birthday` / printed `index:N`, and any non-zero `--features`).
+
+> **Note — `--birthday` formats:** Polyseed steps are `1/12` of an average Gregorian year (`30.44` days from `2021-11-01 12:00 UTC`), not exact calendar months. `--birthday YYYY-MM` maps 1-to-1 to the 1,024 step indices via `(year - 2021) * 12 + (month - 11)` (`2021-11` = `0` .. `2107-02` = `1023`), making it a memorable label for `--slip21`; because step boundaries fall between the 30th/31st and the 3rd, `sidecar` prints the exact `index:N (YYYY-MM-DD HH:MM UTC)` start time and warns if `YYYY-MM` has not started yet (use `--birthday now` or `YYYY-MM-DD`, evaluated at `00:00 UTC`, if funding immediately on the 1st–3rd).
 
 Derive Polyseed wallet #0 and #1 directly from the shares without writing the master seed to disk:
 

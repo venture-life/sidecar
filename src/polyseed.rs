@@ -435,6 +435,15 @@ impl Polyseed {
         birthday_month(self.birthday)
     }
 
+    /// Decoded `(year, month, day, hour, minute)` UTC timestamp for this
+    /// birthday index (`EPOCH + birthday * TIME_STEP`).
+    pub fn birthday_utc(&self) -> (i32, u32, u32, u32, u32) {
+        let t = self.birthday_time();
+        let (y, m, d) = birthday_date(t);
+        let rem = (t % 86_400) as u32;
+        (y, m, d, rem / 3_600, (rem % 3_600) / 60)
+    }
+
     /// Standard `polyseed_keygen` 32-byte wallet root seed for `coin`:
     /// `PBKDF2-HMAC-SHA256(secret || 0^13, "POLYSEED key\0\xff\xff\xff" || coin_le32 || birthday_le32 || features_le32 || 0^4, 10000, 32)`.
     pub fn keygen(&self, coin: Coin) -> Box<Zeroizing<[u8; 32]>> {
@@ -885,6 +894,9 @@ pub fn birthday_from_time(time: u64) -> Res<u16> {
     Ok(index as u16)
 }
 
+/// Map a calendar date (`2021-11-01` ..= `2107-03-03`) at `00:00:00 UTC` to its
+/// Polyseed birthday index `0..=1023`, clamping `2021-11-01` (whose midnight UTC
+/// precedes `EPOCH` by 12 hours) to `0`.
 pub fn birthday_from_date(year: i32, month: u32, day: u32) -> Res<u16> {
     if !(2021..=2107).contains(&year) {
         return Err("Polyseed birthday year must be 2021..=2107".into());
@@ -910,6 +922,9 @@ pub fn birthday_from_date(year: i32, month: u32, day: u32) -> Res<u16> {
     {
         return Err("invalid Polyseed birthday date".into());
     }
+    if (year, month, day) == (2021, 11, 1) {
+        return Ok(0);
+    }
     let y = year - i32::from(month <= 2);
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -917,7 +932,10 @@ pub fn birthday_from_date(year: i32, month: u32, day: u32) -> Res<u16> {
     let doy = (153 * mp + 2) / 5 + day as i32 - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    birthday_from_time((days as i64 * 86_400 + 43_200) as u64)
+    if days < 0 {
+        return Err("Polyseed birthday is before 2021-11-01".into());
+    }
+    birthday_from_time((days as u64) * 86_400)
 }
 
 /// Map a calendar month (`2021-11` ..= `2107-02`) to its unique Polyseed
@@ -1375,6 +1393,13 @@ mod tests {
             }
         }
         assert_eq!((want_y, want_m), (2107, 3));
+        let p213 = Polyseed::new(&[0u8; 19], 213, 0).unwrap();
+        assert_eq!(p213.birthday_utc(), (2039, 8, 2, 13, 18));
+        // `birthday_from_date` evaluates at 00:00 UTC (so 2039-08-02 00:00 UTC is still index 212):
+        assert_eq!(birthday_from_date(2039, 8, 2).unwrap(), 212);
+        assert_eq!(birthday_from_date(2039, 8, 3).unwrap(), 213);
+        assert_eq!(birthday_from_date(2107, 3, 3).unwrap(), 1023);
+        assert!(birthday_from_date(2107, 3, 4).is_err());
     }
 
     #[test]

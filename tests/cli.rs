@@ -309,7 +309,18 @@ fn polyseed_sidecar() {
     assert_eq!(code(&e), 0, "{}", stderr(&e));
     let phrase = String::from_utf8(e.stdout.clone()).unwrap();
     assert_eq!(phrase.split_whitespace().count(), 16);
-    assert!(stderr(&e).contains("birthday 213"));
+    assert!(
+        stderr(&e).contains("birthday index:213 (2039-08-02 13:18 UTC)"),
+        "{}",
+        stderr(&e)
+    );
+    assert!(
+        stderr(&e).ends_with(
+            "warning: birthday index:213 starts at 2039-08-02 13:18 UTC (in the future); do not fund this wallet before then, or use --birthday now\n"
+        ),
+        "{}",
+        stderr(&e)
+    );
     assert!(
         stderr(&e).contains("features 5, encrypted true, check"),
         "{}",
@@ -594,7 +605,7 @@ fn polyseed_sidecar() {
         "ephem\nephem\n",
     );
     assert_eq!(code(&rnd), 0, "{}", stderr(&rnd));
-    assert!(stderr(&rnd).contains("generated Polyseed, coin monero, language English, birthday 51 (2026-02), features 3, encrypted true"), "{}", stderr(&rnd));
+    assert!(stderr(&rnd).contains("generated Polyseed, coin monero, language English, birthday index:51 (2026-01-31 18:44 UTC), features 3, encrypted true"), "{}", stderr(&rnd));
     let rnd_phrase = String::from_utf8(rnd.stdout).unwrap();
     let rnd_dec = run(
         &["polyseed", "decode", "--passphrase"],
@@ -1489,7 +1500,7 @@ fn slip21_sidecar_and_polyseed_derivation() {
     );
     assert_eq!(code(&poly_from_s21), 0, "{}", stderr(&poly_from_s21));
     assert!(
-        !stderr(&poly_from_s21).contains("warning"),
+        !stderr(&poly_from_s21).contains("cleared the top two bits"),
         "{}",
         stderr(&poly_from_s21)
     );
@@ -1499,10 +1510,47 @@ fn slip21_sidecar_and_polyseed_derivation() {
     let want_poly_chk = sidecar::keys::check_bytes(&want_secret);
     assert!(
         stderr(&poly_from_s21).contains(&format!(
-            "derived Polyseed, coin monero, language English, birthday 51 (2026-02), features 3, encrypted false, check {want_poly_chk}"
+            "derived Polyseed, coin monero, language English, birthday index:51 (2026-01-31 18:44 UTC), features 3, encrypted false, check {want_poly_chk}"
         )),
         "{}",
         stderr(&poly_from_s21)
+    );
+    // Past birthday (`2021-11`) emits no future-birthday warning, whereas a far-future month (`2107-02`) warns:
+    let past_s21 = run(
+        &[
+            "polyseed",
+            "encode",
+            "--slip21",
+            &chosen_path,
+            "--birthday",
+            "2021-11",
+        ],
+        &String::from_utf8_lossy(&recovered.stdout),
+    );
+    assert_eq!(code(&past_s21), 0, "{}", stderr(&past_s21));
+    assert!(
+        !stderr(&past_s21).contains("warning"),
+        "{}",
+        stderr(&past_s21)
+    );
+    let future_s21 = run(
+        &[
+            "polyseed",
+            "encode",
+            "--slip21",
+            &chosen_path,
+            "--birthday",
+            "2107-02",
+        ],
+        &String::from_utf8_lossy(&recovered.stdout),
+    );
+    assert_eq!(code(&future_s21), 0, "{}", stderr(&future_s21));
+    assert!(
+        stderr(&future_s21).ends_with(
+            "warning: birthday index:1023 starts at 2107-02-01 10:09 UTC (in the future); do not fund this wallet before then, or use --birthday now\n"
+        ),
+        "{}",
+        stderr(&future_s21)
     );
     let dec = run(
         &[

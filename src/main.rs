@@ -1837,8 +1837,7 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
                     2,
                 ));
             }
-            // Validate explicit `--birthday` syntax before prompting, without calling `SystemTime::now()`
-            // unless bare/raw/random/slip21 input actually needs it.
+            // Validate explicit `--birthday` syntax before prompting.
             if let Some(s) = birthday.as_deref().filter(|&s| s != "now") {
                 parse_poly_birthday(s).map_err(Error::Msg)?;
             }
@@ -1980,7 +1979,8 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
             drop(sp);
             let check = (!p.is_encrypted()).then(|| sidecar::keys::check_bytes(p.secret()));
             let encrypted_out = p.is_encrypted() || passphrase;
-            let (y, m) = p.birthday_month();
+            let (y, m, d, hh, mm) = p.birthday_utc();
+            let bday_time = p.birthday_time();
             let bday = p.birthday;
             let feat = p.features & !sidecar::polyseed::ENCRYPTED;
             drop(p);
@@ -2002,10 +2002,22 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
                 "encoded"
             };
             eprintln!(
-                "{action} Polyseed, coin {}, language {}, birthday {bday} ({y:04}-{m:02}), features {feat}, encrypted {encrypted_out}{check_suffix}",
+                "{action} Polyseed, coin {}, language {}, birthday index:{bday} ({y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC), features {feat}, encrypted {encrypted_out}{check_suffix}",
                 coin.name(),
                 language.name,
             );
+            if birthday.as_deref().is_some_and(|s| s != "now") {
+                if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                {
+                    let now_secs = now.as_secs();
+                    if now_secs >= 1_635_768_000 && now_secs < bday_time {
+                        eprintln!(
+                            "warning: birthday index:{bday} starts at {y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC (in the future); \
+                             do not fund this wallet before then, or use --birthday now"
+                        );
+                    }
+                }
+            }
             Ok(0)
         }
         PolyseedCmd::Decode {
@@ -2107,7 +2119,7 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
                     )));
                 }
             }
-            let (y, m) = p.birthday_month();
+            let (y, m, d, hh, mm) = p.birthday_utc();
             let birthday = p.birthday;
             let features = p.features & !sidecar::polyseed::ENCRYPTED;
             let bytes = match format {
@@ -2192,7 +2204,7 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
             drop(bytes);
             let check_suffix = check.map(|c| format!(", check {c}")).unwrap_or_default();
             eprintln!(
-                "decoded Polyseed, coin {}, language {}, birthday {birthday} ({y:04}-{m:02}), features {features}, encrypted {encrypted}{check_suffix}",
+                "decoded Polyseed, coin {}, language {}, birthday index:{birthday} ({y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC), features {features}, encrypted {encrypted}{check_suffix}",
                 coin.name(),
                 language.name,
             );
