@@ -202,8 +202,8 @@ enum PolyseedCmd {
         /// Encrypt the phrase with a prompted Polyseed passphrase (typed twice)
         #[arg(long)]
         passphrase: bool,
-        /// Derive via SLIP-0021 (`.../poly/<B>/<F>`, or prefix expanded with `--birthday`/`--features`)
-        #[arg(long, value_parser = sidecar::slip21::Path::parse, value_name = "PATH", conflicts_with_all = ["random", "dice"])]
+        /// Derive via SLIP-0021 (`.../poly/<B>/<F>`, or prefix (incl. bare `m`/`.` or trailing `//m`) expanded with `--birthday`/`--features`)
+        #[arg(long, value_parser = sidecar::slip21::Path::parse_prefix, value_name = "PATH", conflicts_with_all = ["random", "dice"])]
         slip21: Option<sidecar::slip21::Path>,
         /// Generate a fresh random 150-bit Polyseed secret (no stdin / --in)
         #[arg(long, conflicts_with_all = ["input", "raw"])]

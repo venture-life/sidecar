@@ -1624,6 +1624,89 @@ fn slip21_sidecar_and_polyseed_derivation() {
     assert_eq!(code(&poly_from_full), 0, "{}", stderr(&poly_from_full));
     assert_eq!(poly_from_full.stdout, poly_from_s21.stdout);
 
+    // Bare-root (`m`, `.`) and trailing `//m` prefixes expand consistently with `slip21 --path`:
+    for (prefix, expanded) in [
+        ("m", "m/poly/61/0"),
+        ("m/xmr/0//m", "m/xmr/0//m/poly/61/0"),
+    ] {
+        let via_prefix = run(
+            &[
+                "polyseed",
+                "encode",
+                "--slip21",
+                prefix,
+                "--birthday",
+                "index:61",
+            ],
+            &format!("{seed_hex}\n"),
+        );
+        assert_eq!(code(&via_prefix), 0, "{prefix}: {}", stderr(&via_prefix));
+        assert!(
+            stderr(&via_prefix).contains(&format!("derived Polyseed at {expanded},")),
+            "{}",
+            stderr(&via_prefix)
+        );
+        let via_full = run(
+            &["polyseed", "encode", "--slip21", expanded],
+            &format!("{seed_hex}\n"),
+        );
+        assert_eq!(code(&via_full), 0, "{}", stderr(&via_full));
+        assert_eq!(via_prefix.stdout, via_full.stdout);
+        let via_s21 = run(&["slip21", "--path", expanded], &format!("{seed_hex}\n"));
+        assert_eq!(code(&via_s21), 0, "{}", stderr(&via_s21));
+        let via_s21_encode = run(
+            &["polyseed", "encode"],
+            &String::from_utf8_lossy(&via_s21.stdout),
+        );
+        assert_eq!(code(&via_s21_encode), 0, "{}", stderr(&via_s21_encode));
+        assert_eq!(via_s21_encode.stdout, via_full.stdout);
+    }
+    let rel_root_prefix = run(
+        &[
+            "polyseed",
+            "encode",
+            "--slip21",
+            ".",
+            "--birthday",
+            "index:61",
+        ],
+        &String::from_utf8_lossy(&ssh_delegate.stdout),
+    );
+    assert_eq!(
+        code(&rel_root_prefix),
+        0,
+        "{}",
+        stderr(&rel_root_prefix)
+    );
+    let rel_root_s21 = run(
+        &["slip21", "--path", "./poly/61/0"],
+        &String::from_utf8_lossy(&ssh_delegate.stdout),
+    );
+    assert_eq!(code(&rel_root_s21), 0, "{}", stderr(&rel_root_s21));
+    let rel_root_s21_encode = run(
+        &["polyseed", "encode"],
+        &String::from_utf8_lossy(&rel_root_s21.stdout),
+    );
+    assert_eq!(
+        code(&rel_root_s21_encode),
+        0,
+        "{}",
+        stderr(&rel_root_s21_encode)
+    );
+    assert_eq!(rel_root_prefix.stdout, rel_root_s21_encode.stdout);
+    assert_eq!(
+        code(&run(
+            &[
+                "polyseed",
+                "encode",
+                "--slip21",
+                "m/xmr/0//m",
+            ],
+            &format!("{seed_hex}\n"),
+        )),
+        2
+    );
+
     let s21_typed_poly = run(
         &["slip21", "--path", &chosen_full_path],
         &String::from_utf8_lossy(&recovered.stdout),

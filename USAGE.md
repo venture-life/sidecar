@@ -35,7 +35,7 @@ At that node, `sidecar` takes the first 19 bytes of the 32-byte SLIP-0021 output
   poly:53:0:<base64url_19B_secret>
   ```
   which pipes directly into `sidecar polyseed encode` (to get the 16-word phrase) or `sidecar slip39 split` (which packs it into Polyseed's 32-byte `polyseed_store` format).
-- **`sidecar polyseed encode --slip21 <PREFIX> --birthday <WHEN>`** computes the step index from `<WHEN>` (`now`, `YYYY-MM`, `YYYY-MM-DD`, or `index:N`), expands `<PREFIX>` to `<PREFIX>/poly/<birthday>/<features>`, and prints the full canonical path on `stderr` so you can record it.
+- **`sidecar polyseed encode --slip21 <PREFIX> --birthday <WHEN>`** computes the step index from `<WHEN>` (`now`, `YYYY-MM`, `YYYY-MM-DD`, or `index:N`), expands `<PREFIX>` to `<PREFIX>/poly/<birthday>/<features>`, and prints the full canonical path on `stderr` so you can record it. `<PREFIX>` may also be the bare root (`m` / `.`) or end in `//m` (e.g. `m/xmr/0//m`), expanding to `m/poly/<B>/<F>`, `./poly/<B>/<F>`, or `m/xmr/0//m/poly/<B>/<F>` respectively.
 - **`sidecar polyseed encode --slip21 <PREFIX>/poly/<B>/<F>`** recovers directly from the recorded path without needing `--birthday` or `--features`.
 
 ### `--birthday` Formats & Step Boundaries

@@ -124,11 +124,25 @@ fn validate_poly_tail(steps: &[Step]) -> Result<(), String> {
 
 impl Path {
     pub fn parse(s: &str) -> Result<Path, String> {
-        if s == "m" || s == "." {
+        let p = Self::parse_prefix(s)?;
+        if p.steps.is_empty() || matches!(p.steps.last(), Some(Step::Reseed)) {
             return Err(
                 "SLIP-0021 path must include at least one label after 'm/' or './' (e.g. m/polyseed/0 or ./laptop)"
                     .into(),
             );
+        }
+        Ok(p)
+    }
+
+    /// Parse a SLIP-0021 path that may be the bare root (`m` / `.`) or end in
+    /// `//m` (e.g. `m/xmr/0//m`), for use as a prefix expanded by
+    /// [`Path::with_poly_tail`] (`polyseed encode --slip21 <PREFIX>`).
+    pub fn parse_prefix(s: &str) -> Result<Path, String> {
+        if s == "m" || s == "." {
+            return Ok(Path {
+                master: s == "m",
+                steps: Vec::new(),
+            });
         }
         let (master, rest) = if let Some(r) = s.strip_prefix("m/") {
             (true, r)
@@ -169,17 +183,31 @@ impl Path {
                     steps.push(Step::Child(std::mem::take(&mut cur)));
                     if chars.peek() == Some(&'/') {
                         chars.next();
-                        if chars.next() != Some('m') || chars.next() != Some('/') {
+                        if chars.next() != Some('m') {
                             return Err(
                                 "SLIP-0021 path must not contain empty label segments (only '//m/<label>' is valid for nested master re-rooting)"
                                     .into(),
                             );
                         }
-                        if matches!(chars.peek(), Some('/') | None) {
-                            return Err(
-                                "SLIP-0021 '//m/' reseed marker must be followed by a non-empty child label (e.g. 'm/a//m/b')"
-                                    .into(),
-                            );
+                        match chars.next() {
+                            Some('/') => {
+                                if matches!(chars.peek(), Some('/') | None) {
+                                    return Err(
+                                        "SLIP-0021 '//m/' reseed marker must be followed by a non-empty child label (e.g. 'm/a//m/b')"
+                                            .into(),
+                                    );
+                                }
+                            }
+                            None => {
+                                // Trailing `//m` is allowed only as a prefix for
+                                // `with_poly_tail` (`polyseed encode --slip21`).
+                            }
+                            Some(_) => {
+                                return Err(
+                                    "SLIP-0021 path must not contain empty label segments (only '//m/<label>' is valid for nested master re-rooting)"
+                                        .into(),
+                                );
+                            }
                         }
                         steps.push(Step::Reseed);
                     }
@@ -187,10 +215,11 @@ impl Path {
                 _ => cur.push(c),
             }
         }
-        if cur.is_empty() {
+        if !cur.is_empty() {
+            steps.push(Step::Child(cur));
+        } else if !matches!(steps.last(), Some(Step::Reseed)) {
             return Err("SLIP-0021 path must not contain empty label segments".into());
         }
-        steps.push(Step::Child(cur));
         validate_poly_tail(&steps)?;
         Ok(Path { master, steps })
     }
@@ -600,6 +629,33 @@ mod tests {
             Path::parse("m/0/poly/51/3").unwrap()
         );
         assert!(poly_pref.with_poly_tail(51, 0).is_err());
+
+        // Bare-root / trailing `//m` prefixes (`polyseed encode --slip21 <PREFIX> --birthday ...`)
+        // expand to the same paths accepted by `slip21 --path`:
+        for (prefix, expanded) in [
+            ("m", "m/poly/61/0"),
+            (".", "./poly/61/0"),
+            ("m/xmr/0//m", "m/xmr/0//m/poly/61/0"),
+            ("./xmr/0//m", "./xmr/0//m/poly/61/0"),
+        ] {
+            let p = Path::parse_prefix(prefix).unwrap();
+            assert_eq!(p.poly_tail(), None);
+            assert_eq!(p.canonical(), prefix);
+            assert_eq!(p.with_poly_tail(61, 0).unwrap().canonical(), expanded);
+            assert_eq!(
+                p.with_poly_tail(61, 0).unwrap(),
+                Path::parse(expanded).unwrap()
+            );
+        }
+        assert!(Path::parse("m").is_err());
+        assert!(Path::parse(".").is_err());
+        assert!(Path::parse("m/xmr/0//m").is_err());
+        for bad_prefix in ["m/", "./", "m//m", "./a//m//", "m/a//m//m", "m/a//m//m/"] {
+            assert!(
+                Path::parse_prefix(bad_prefix).is_err(),
+                "expected error for prefix {bad_prefix:?}"
+            );
+        }
 
         // Helpful computed index hint when a human date is passed inside a `poly` path:
         let hint_err = Path::parse("m/0/poly/2026-12/0").unwrap_err();
