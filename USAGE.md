@@ -42,7 +42,7 @@ At that node, `sidecar` takes the first 19 bytes of the 32-byte SLIP-0021 output
 
 Polyseed steps are `1/12` of an average Gregorian year (`2,629,746` s $\approx 30.44$ days from `2021-11-01 12:00 UTC`), not exact calendar months:
 
-- `YYYY-MM` (`2021-11`..`2107-02`) maps 1-to-1 to step indices `0..1023` via `(year - 2021) * 12 + (month - 11)`. Because step starts drift between the 30th/31st and the 3rd, `sidecar` prints the exact `index:N (YYYY-MM-DD HH:MM UTC)` start timestamp and warns if the chosen step has not started yet.
+- `YYYY-MM` (`2021-11`..`2107-02`) maps 1-to-1 to step indices `0..1023` via `(year - 2021) * 12 + (month - 11)`. Because step starts drift between the 30th/31st and the 3rd, `sidecar` prints `index:N / YYYY-MM (starts YYYY-MM-DD HH:MM UTC)` and warns if the chosen step has not started yet.
 - `YYYY-MM-DD` (`2021-11-01`..`2107-03-03`) is evaluated at `00:00 UTC` so a date never resolves to a step that starts later that day.
 - `now` selects the step active at the current system clock (use `now` or `YYYY-MM-DD` if funding a new wallet immediately on the 1st–3rd of a month).
 - `index:N` specifies `0..1023` directly.

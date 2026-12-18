@@ -310,7 +310,7 @@ fn polyseed_sidecar() {
     let phrase = String::from_utf8(e.stdout.clone()).unwrap();
     assert_eq!(phrase.split_whitespace().count(), 16);
     assert!(
-        stderr(&e).contains("birthday index:213 (2039-08-02 13:18 UTC)"),
+        stderr(&e).contains("birthday index:213 / 2039-08 (starts 2039-08-02 13:18 UTC)"),
         "{}",
         stderr(&e)
     );
@@ -605,13 +605,19 @@ fn polyseed_sidecar() {
         "ephem\nephem\n",
     );
     assert_eq!(code(&rnd), 0, "{}", stderr(&rnd));
-    assert!(stderr(&rnd).contains("generated Polyseed, coin monero, language English, birthday index:51 (2026-01-31 18:44 UTC), features 3, encrypted true"), "{}", stderr(&rnd));
+    assert!(stderr(&rnd).contains("generated Polyseed, coin monero, language English, birthday index:51 / 2026-02 (starts 2026-01-31 18:44 UTC), features 3, encrypted true"), "{}", stderr(&rnd));
     let rnd_phrase = String::from_utf8(rnd.stdout).unwrap();
     let rnd_dec = run(
         &["polyseed", "decode", "--passphrase"],
         &format!("{rnd_phrase}ephem\n"),
     );
     assert_eq!(code(&rnd_dec), 0, "{}", stderr(&rnd_dec));
+    assert!(
+        stderr(&rnd_dec)
+            .contains("birthday index:51 / 2026-02 (starts 2026-01-31 18:44 UTC), features 3"),
+        "{}",
+        stderr(&rnd_dec)
+    );
     assert!(String::from_utf8_lossy(&rnd_dec.stdout).starts_with("poly:51:3:"));
     assert_eq!(
         code(&run(&["polyseed", "encode", "--random", "--raw"], "")),
@@ -1606,7 +1612,7 @@ fn slip21_sidecar_and_polyseed_derivation() {
     let want_poly_chk = sidecar::keys::check_bytes(&want_secret);
     assert!(
         stderr(&poly_from_s21).contains(&format!(
-            "derived Polyseed at {chosen_full_path}, coin monero, language English, birthday index:51 (2026-01-31 18:44 UTC), features 3, encrypted false, check {want_poly_chk}"
+            "derived Polyseed at {chosen_full_path}, coin monero, language English, birthday index:51 / 2026-02 (starts 2026-01-31 18:44 UTC), features 3, encrypted false, check {want_poly_chk}"
         )),
         "{}",
         stderr(&poly_from_s21)
@@ -1630,7 +1636,7 @@ fn slip21_sidecar_and_polyseed_derivation() {
     );
     assert!(
         stderr(&s21_typed_poly).contains(&format!(
-            "derived Polyseed record via SLIP-0021 at {chosen_full_path}, birthday index:51 (2026-01-31 18:44 UTC), features 3, check {want_poly_chk}"
+            "derived Polyseed record via SLIP-0021 at {chosen_full_path}, birthday index:51 / 2026-02 (starts 2026-01-31 18:44 UTC), features 3, check {want_poly_chk}"
         )),
         "{}",
         stderr(&s21_typed_poly)

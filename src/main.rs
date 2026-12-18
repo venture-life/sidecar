@@ -1618,6 +1618,7 @@ fn slip21_cmd(args: Slip21Args) -> Result<i32, Error> {
         drop(seed);
         let check = sidecar::keys::check_bytes(p.secret());
         let (y, m, d, hh, mm) = p.birthday_utc();
+        let (ym_y, ym_m) = p.birthday_month();
         let bday = p.birthday;
         let feat = p.features;
         let enc = sidecar::keys::encode(&sidecar::keys::Typed {
@@ -1636,7 +1637,7 @@ fn slip21_cmd(args: Slip21Args) -> Result<i32, Error> {
         }
         drop(formatted);
         eprintln!(
-            "derived Polyseed record via SLIP-0021 at {}, birthday index:{bday} ({y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC), features {feat}, check {check}",
+            "derived Polyseed record via SLIP-0021 at {}, birthday index:{bday} / {ym_y:04}-{ym_m:02} (starts {y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC), features {feat}, check {check}",
             path.canonical()
         );
         return Ok(0);
@@ -2044,6 +2045,7 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
             let check = (!p.is_encrypted()).then(|| sidecar::keys::check_bytes(p.secret()));
             let encrypted_out = p.is_encrypted() || passphrase;
             let (y, m, d, hh, mm) = p.birthday_utc();
+            let (ym_y, ym_m) = p.birthday_month();
             let bday_time = p.birthday_time();
             let bday = p.birthday;
             let feat = p.features & !sidecar::polyseed::ENCRYPTED;
@@ -2066,7 +2068,7 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
                 "encoded Polyseed".into()
             };
             eprintln!(
-                "{head}, coin {}, language {}, birthday index:{bday} ({y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC), features {feat}, encrypted {encrypted_out}{check_suffix}",
+                "{head}, coin {}, language {}, birthday index:{bday} / {ym_y:04}-{ym_m:02} (starts {y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC), features {feat}, encrypted {encrypted_out}{check_suffix}",
                 coin.name(),
                 language.name,
             );
@@ -2184,6 +2186,7 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
                 }
             }
             let (y, m, d, hh, mm) = p.birthday_utc();
+            let (ym_y, ym_m) = p.birthday_month();
             let birthday = p.birthday;
             let features = p.features & !sidecar::polyseed::ENCRYPTED;
             let bytes = match format {
@@ -2268,7 +2271,7 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
             drop(bytes);
             let check_suffix = check.map(|c| format!(", check {c}")).unwrap_or_default();
             eprintln!(
-                "decoded Polyseed, coin {}, language {}, birthday index:{birthday} ({y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC), features {features}, encrypted {encrypted}{check_suffix}",
+                "decoded Polyseed, coin {}, language {}, birthday index:{birthday} / {ym_y:04}-{ym_m:02} (starts {y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC), features {features}, encrypted {encrypted}{check_suffix}",
                 coin.name(),
                 language.name,
             );
