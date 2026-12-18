@@ -31,7 +31,7 @@ sidecar polyseed encode --in secret.bin --raw --birthday index:213 --features 0
 sidecar polyseed encode --coin wownero --language pt
 ```
 
-Typed `poly` records, `polyseed_store` payloads, Monero phrases, and full `--slip21 .../poly/<birthday>/<features>` paths carry their own birthday and features; when passphrase-encrypted, `polyseed encode` (without `--passphrase`) preserves the encrypted payload directly across formats, languages, or coins. Bare 19-byte secrets and `--slip21 <PREFIX>` derivations require an explicit `--birthday` (such as `--birthday now` or `--birthday YYYY-MM`, expanding `<PREFIX>` to `<PREFIX>/poly/<birthday>/<features>`), and noncanonical bare 19-byte inputs have the top two bits of byte 18 cleared with a warning. Dice derivation (`--dice`) hashes `>= 60` rolls via `SHA-256("sidecar-polyseed-dice-v1\0" || canonical_roll_digits)` (see [USAGE.md](USAGE.md)).
+Typed `poly` records, `polyseed_store` payloads, Monero phrases, and full `--slip21 .../poly/<birthday>/<features>` paths carry their own birthday and features; when passphrase-encrypted, `polyseed encode` (without `--passphrase`) preserves the encrypted payload directly across formats, languages, or coins. Bare 19-byte secrets require `--birthday`, and `--slip21 <PREFIX>` expands `<PREFIX>` to `<PREFIX>/poly/<birthday>/<features>` using `--birthday` (and optional `--features`). Noncanonical bare 19-byte inputs have the top two bits of byte 18 cleared with a warning. Dice derivation (`--dice`) hashes `>= 60` rolls via `SHA-256("sidecar-polyseed-dice-v1\0" || canonical_roll_digits)` (see [USAGE.md](USAGE.md)).
 
 Decode a 16-word phrase:
 
@@ -85,7 +85,7 @@ sidecar slip21 --path m/ssh --delegate | sidecar slip21 --path ./laptop
 sidecar slip21 --path m/vault/0 --bytes 19 --binary -o secret.bin
 ```
 
-Master seeds can be hex, base64/base64url, symmetric/seed typed keys (`blake2b`, `hmac`, `ed25519`), or `--raw` bytes. Leaf `poly`/`totp` typed keys and 32-byte `polyseed_store` blobs are refused as inputs. Paths ending in `.../poly/<birthday>/<features>` (`0..1023`, `0..7`) emit a typed `poly:BIRTHDAY:FEATURES:SECRET` record directly. `//m/` (`m/a//m/b`) re-roots a fresh SLIP-0021 master tree from the preceding node's 32-byte output key `I_R`; literal `/` and `\` inside a label are escaped as `\/` and `\\`. See [USAGE.md](USAGE.md) for subtree delegation workflows and standalone Python recovery.
+Master seeds can be hex, base64/base64url, symmetric/seed typed keys (`blake2b`, `hmac`, `ed25519`), or `--raw` bytes (`poly`/`totp` leaf keys and 32-byte `polyseed_store` blobs are refused). Standard paths emit raw key bytes (`16..=32` B); paths ending in `.../poly/<birthday>/<features>` emit a self-describing `poly:BIRTHDAY:FEATURES:SECRET` record; and `//m/` (`m/a//m/b`) re-roots a nested SLIP-0021 master tree from `m/a`'s 32-byte output key `I_R`. Literal `/` and `\` inside a label are escaped as `\/` and `\\`. See [USAGE.md](USAGE.md) for path grammar, child seeds vs. `--delegate`, and standalone Python recovery.
 
 ## Secret handling
 

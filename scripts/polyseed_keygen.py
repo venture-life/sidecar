@@ -68,6 +68,7 @@ def main():
     key = hashlib.pbkdf2_hmac(
         "sha256", password, bytes(salt), 10_000, dklen=32
     )
+    print(secret.hex())
     print(key.hex())
 
 
