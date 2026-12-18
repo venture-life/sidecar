@@ -24,18 +24,27 @@ sidecar slip39 split --random --split 2/3 --passphrase -o master.shares
 sidecar slip39 split --dice --split 2/3 --passphrase -o master.shares
 ```
 
-Record the printed `check XXXX` alongside the shares, plus the public metadata for each derived child (for Polyseed: its SLIP-0021 path, `--birthday` / printed `index:N`, and any non-zero `--features`).
+Record the printed `check XXXX` alongside the shares, plus the canonical SLIP-0021 path printed on `stderr` for each derived child (for Polyseed, `--slip21 <PREFIX> --birthday ...` expands to `<PREFIX>/poly/<birthday>/<features>`, e.g. `m/0/poly/53/0`, which embeds both birthday and features directly in the path).
 
 > **Note — `--birthday` formats:** Polyseed steps are `1/12` of an average Gregorian year (`30.44` days from `2021-11-01 12:00 UTC`), not exact calendar months. `--birthday YYYY-MM` maps 1-to-1 to the 1,024 step indices via `(year - 2021) * 12 + (month - 11)` (`2021-11` = `0` .. `2107-02` = `1023`), making it a memorable label for `--slip21`; because step boundaries fall between the 30th/31st and the 3rd, `sidecar` prints the exact `index:N (YYYY-MM-DD HH:MM UTC)` start time and warns if `YYYY-MM` has not started yet (use `--birthday now` or `YYYY-MM-DD`, evaluated at `00:00 UTC`, if funding immediately on the 1st–3rd).
 
 Derive Polyseed wallet #0 and #1 directly from the shares without writing the master seed to disk:
 
 ```sh
+# Prefix + --birthday expands to m/0/poly/53/0 and m/1/poly/53/0:
 sidecar slip39 combine --passphrase --check a1b2 \
-  | sidecar polyseed encode --slip21 m/polyseed/0 --birthday 2026-04
+  | sidecar polyseed encode --slip21 m/0 --birthday 2026-04
 
 sidecar slip39 combine --passphrase --check a1b2 \
-  | sidecar polyseed encode --slip21 m/polyseed/1 --birthday 2026-04 --coin wownero
+  | sidecar polyseed encode --slip21 m/1 --birthday 2026-04 --coin wownero
+
+# Recover later from the full path without needing --birthday (via --slip21 or `sidecar slip21`):
+sidecar slip39 combine --passphrase --check a1b2 \
+  | sidecar polyseed encode --slip21 m/0/poly/53/0
+
+sidecar slip39 combine --passphrase --check a1b2 \
+  | sidecar slip21 --path m/0/poly/53/0 \
+  | sidecar polyseed encode
 ```
 
 Derive 32-byte symmetric keys or Ed25519 signing seeds from the same master backup:
@@ -57,9 +66,10 @@ Passing `--delegate` exports the 32-byte **chaining key `I_L`** at a prefix path
 # Export and split the 32-byte chaining key at m/ssh:
 sidecar slip21 --path m/ssh --delegate | sidecar slip39 split --split 2/3 -o ssh_team.shares
 
-# Derive `./laptop` (or a Polyseed) from the delegated chaining key — identical to `m/ssh/laptop`:
+# Derive `./laptop` (or `./wallet0/poly/53/0`) from the delegated chaining key — identical to `m/ssh/...`:
 sidecar slip39 combine < ssh_team.shares | sidecar slip21 --path ./laptop
 sidecar slip39 combine < ssh_team.shares | sidecar polyseed encode --slip21 ./wallet0 --birthday 2026-04
+sidecar slip39 combine < ssh_team.shares | sidecar slip21 --path ./wallet0/poly/53/0 | sidecar polyseed encode
 ```
 
 *(By contrast, omitting `--delegate` exports `m/ssh`'s leaf output key `I_R`, which reveals neither `I_L(m/ssh)` nor any sibling or parent key.)*
@@ -148,9 +158,10 @@ sidecar polyseed decode --format address --index 0,1
 
 ## SLIP-0021 Path Rules
 
-- **Master paths (`m/label1/label2/...`):** start with `m/` followed by at least one non-empty UTF-8 label (e.g. `m/polyseed/0`, `m/SLIP-0021/Master encryption key`) and require a `16..=128`-byte master seed.
+- **Master paths (`m/label1/label2/...`):** start with `m/` followed by at least one non-empty UTF-8 label (e.g. `m/0/poly/53/0`, `m/SLIP-0021/Master encryption key`) and require a `16..=128`-byte master seed.
 - **Relative paths (`./label1/label2/...`):** start with `./` followed by at least one non-empty UTF-8 label (e.g. `./laptop`, `./m/laptop`) and step directly from a 32-byte chaining key exported via `sidecar slip21 --delegate`. Bare paths without `m/` or `./` are rejected so omitting `m/` on a master seed is caught immediately.
 - **Nested master re-root (`...//m/...`):** `//m/` between non-empty child segments (e.g. `m/ssh//m/ops/laptop`) re-initializes a fresh SLIP-0021 master node from the preceding node's 32-byte output key `I_R` (`HMAC-SHA512("Symmetric key seed", I_R)`), matching `sidecar slip21 --path m/ssh | sidecar slip21 --path m/ops/laptop`.
+- **Polyseed tail (`.../poly/<birthday>/<features>`):** the segment `"poly"` is reserved for the canonical tail `.../poly/<0..1023>/<0..7>` (no leading zeros). On `sidecar slip21`, a `.../poly/<B>/<F>` path outputs a typed `poly:B:F:SECRET` record (`--delegate`, `--bytes`, `--b64`, and `--binary` are rejected). On `sidecar polyseed encode --slip21`, passing a non-`poly` prefix with `--birthday` (and optional `--features`) expands to `<PREFIX>/poly/<birthday>/<features>`, whereas passing a full `.../poly/<B>/<F>` path needs no `--birthday` flag.
 - `/` separates labels; empty segments (`m/`, `./`, `m//a`, `.//a`, `m/a//b`, `m/a/`, `./a/`) and ASCII control characters (`0x00..=0x1f`, `0x7f`) are rejected.
 - Literal `/` and `\` inside a label are escaped as `\/` and `\\` (remember shell quoting when passing backslashes on the command line).
 - Leaf `poly` / `totp` typed keys and 32-byte `polyseed_store` records are refused as SLIP-0021 inputs.
@@ -167,7 +178,8 @@ sidecar polyseed decode --format address --index 0,1
 | `polyseed encode` / `decode --no-decrypt` (still encrypted) | *(omitted — plaintext secret is not present)* |
 | `slip39 split` / `combine` on unencrypted `poly` or `polyseed_store` | 19-byte canonical unencrypted Polyseed secret |
 | `slip39 split` / `combine` on encrypted `polyseed_store` or other secrets | Exact bytes split / recovered (`16..=128` B) |
-| `slip21 --path PATH [--bytes N]` | Exact `N` output bytes (`16..=32` B; `I_L` when `--delegate`, `I_R` otherwise) |
+| `slip21 --path .../poly/<B>/<F>` | 19-byte canonical unencrypted Polyseed secret |
+| `slip21 --path PATH [--bytes N]` (non-`poly`) | Exact `N` output bytes (`16..=32` B; `I_L` when `--delegate`, `I_R` otherwise) |
 
 ---
 
@@ -187,24 +199,22 @@ This outputs the hex master secret (either your `16..=128` B master seed, or a 3
 
 ### 2. Reproducing `SLIP-0021` Key & Polyseed Secret Derivation (Python 3 stdlib)
 
-#### A. From the master seed (`--path m/polyseed/0`)
+#### A. From the master seed (`--path m/0/poly/51/0`)
 
 ```python
 import hashlib, hmac
 
 master_seed = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
-labels = ["polyseed", "0"]  # path: m/polyseed/0
+labels = ["0", "poly", "51", "0"]  # path: m/0/poly/51/0  (2026-02 -> index 51, features 0)
 
 node = hmac.new(b"Symmetric key seed", master_seed, hashlib.sha512).digest()
 for label in labels:
     node = hmac.new(node[:32], b"\x00" + label.encode("utf-8"), hashlib.sha512).digest()
 
-chaining_key_32 = node[:32]   # matches `sidecar slip21 --path m/polyseed/0 --delegate`
-derived_key_32 = node[32:64]  # matches `sidecar slip21 --path m/polyseed/0`
-print("SLIP-0021 key (32 B):", derived_key_32.hex())
-print("SLIP-0021 check:     ", hashlib.sha256(derived_key_32).hexdigest()[:4])
+derived_key_32 = node[32:64]  # raw 32-byte node I_R (for non-`poly` paths, `sidecar slip21` outputs this)
 
-# Canonical 150-bit Polyseed secret (matches `sidecar polyseed encode --slip21 m/polyseed/0`):
+# Canonical 150-bit Polyseed secret (matches `sidecar slip21 --path m/0/poly/51/0`
+# and `sidecar polyseed encode --slip21 m/0 --birthday 2026-02`):
 polyseed_secret = derived_key_32[:18] + bytes([derived_key_32[18] & 0x3F])
 print("Polyseed secret:     ", polyseed_secret.hex())
 print("Polyseed check:      ", hashlib.sha256(polyseed_secret).hexdigest()[:4])

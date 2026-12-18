@@ -44,10 +44,13 @@ enum Cmd {
     from `--delegate`, so `m/a` (--delegate) -> `./b` equals `m/a/b`.\n\
     `//m/` (`m/a//m/b`) re-roots a fresh SLIP-0021 master tree from the\n\
     preceding node's 32 B output key I_R.\n\
+    Paths ending in `.../poly/<birthday>/<features>` (`0..1023`, `0..7`)\n\
+    emit a typed `poly:BIRTHDAY:FEATURES:SECRET` record.\n\
     32-byte Polyseed storage records and poly/totp typed keys are refused as inputs.\n\
     Escape literal '/' or '\\' inside a label as '\\/' and '\\\\'.\n\n\
     Examples:\n  \
     sidecar slip39 combine | sidecar slip21 --path m/ssh/laptop\n  \
+    sidecar slip21 --path m/0/poly/61/0 | sidecar polyseed encode\n  \
     sidecar slip21 --path \"m/SLIP-0021/Master encryption key\"\n  \
     sidecar slip21 --path m/ssh --delegate | sidecar slip21 --path ./laptop"
 )]
@@ -175,10 +178,12 @@ enum PolyseedCmd {
             nonzero top two bits of byte 18 are cleared with a warning\n  \
             --random generates a fresh secret instead of reading input\n  \
             --dice hashes 60 or more six-sided-dice rolls into a secret\n  \
-            --slip21 PATH derives a secret via SLIP-0021 (`m/...` master seed, or `./...` chaining key)\n\n\
-            Phrase, typed and storage inputs carry their own birthday/features;\n\
-            --birthday/--features apply only to bare secrets, --slip21, --random and --dice.\n\
-            Bare 19-byte secrets and --slip21 require an explicit --birthday (e.g. --birthday now);\n\
+            --slip21 PATH derives a secret via SLIP-0021 (`.../poly/<B>/<F>` full path,\n  \
+            or prefix expanded to `<PATH>/poly/<birthday>/<features>` via --birthday/--features)\n\n\
+            Phrase, typed, storage, and `.../poly/<B>/<F>` --slip21 inputs carry their own\n\
+            birthday/features; --birthday/--features apply only to bare secrets, non-poly\n\
+            --slip21 prefixes, --random and --dice.\n\
+            Bare 19-byte secrets and non-poly --slip21 prefixes require --birthday WHEN;\n\
             --random and --dice default to --birthday now."
     )]
     Encode {
@@ -188,7 +193,7 @@ enum PolyseedCmd {
         /// Mnemonic language (English/en, jp/ja, ko, es, fr, it, cs, pt, zh_s, zh_t)
         #[arg(long, default_value = "english", value_parser = sidecar::polyseed::Language::parse)]
         language: sidecar::polyseed::Language,
-        /// Birthday (`now`, `YYYY-MM`, `YYYY-MM-DD` or `index:N`; required for bare 19 B and --slip21, default now for --random/--dice)
+        /// Birthday (`now`, `YYYY-MM`, `YYYY-MM-DD` or `index:N`; required for bare 19 B and --slip21 prefixes, default now for --random/--dice)
         #[arg(long, value_name = "WHEN")]
         birthday: Option<String>,
         /// Bare/derived entropy: user feature bits, 0..7 (default 0)
@@ -197,7 +202,7 @@ enum PolyseedCmd {
         /// Encrypt the phrase with a prompted Polyseed passphrase (typed twice)
         #[arg(long)]
         passphrase: bool,
-        /// Derive the 150-bit secret via SLIP-0021 at PATH (`m/...` from master seed, or `./...` from `--delegate` key)
+        /// Derive via SLIP-0021 (`.../poly/<B>/<F>`, or prefix expanded with `--birthday`/`--features`)
         #[arg(long, value_parser = sidecar::slip21::Path::parse, value_name = "PATH", conflicts_with_all = ["random", "dice"])]
         slip21: Option<sidecar::slip21::Path>,
         /// Generate a fresh random 150-bit Polyseed secret (no stdin / --in)
@@ -1587,6 +1592,15 @@ fn slip21_cmd(args: Slip21Args) -> Result<i32, Error> {
         raw,
         out,
     } = args;
+    let is_poly = path.poly_tail().is_some();
+    if is_poly && (delegate || bytes.is_some() || b64 || binary) {
+        return Err(Error::Code(
+            "SLIP-0021 '.../poly/<birthday>/<features>' paths emit a typed `poly:...` record; \
+             omit --delegate, --bytes, --b64, and --binary"
+                .into(),
+            2,
+        ));
+    }
     let out_len = bytes.unwrap_or(sidecar::slip21::KEY_LEN);
     if let Some(p) = &out {
         refuse_existing(p)?;
@@ -1599,6 +1613,34 @@ fn slip21_cmd(args: Slip21Args) -> Result<i32, Error> {
         ));
     }
     let seed = read_slip21_input(input.as_deref(), raw, &path)?;
+    if is_poly {
+        let p = sidecar::slip21::derive_polyseed(&seed, &path).map_err(Error::Msg)?;
+        drop(seed);
+        let check = sidecar::keys::check_bytes(p.secret());
+        let (y, m, d, hh, mm) = p.birthday_utc();
+        let bday = p.birthday;
+        let feat = p.features;
+        let enc = sidecar::keys::encode(&sidecar::keys::Typed {
+            noexport: false,
+            key: sidecar::keys::Key::Poly(p),
+        });
+        let mut formatted = Zeroizing::new(Vec::with_capacity(enc.len() + 1));
+        let cap0 = formatted.capacity();
+        formatted.extend_from_slice(&enc);
+        drop(enc);
+        formatted.push(b'\n');
+        debug_assert_eq!(formatted.capacity(), cap0, "slip21 poly output reallocated");
+        match &out {
+            Some(p) => write_new_private(p, &formatted)?,
+            None => write_stdout_raw(&formatted).map_err(Error::Io)?,
+        }
+        drop(formatted);
+        eprintln!(
+            "derived Polyseed record via SLIP-0021 at {}, birthday index:{bday} ({y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC), features {feat}, check {check}",
+            path.canonical()
+        );
+        return Ok(0);
+    }
     let full_key = if delegate {
         sidecar::slip21::derive_chain(&seed, &path)
     } else {
@@ -1832,24 +1874,44 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
             if raw && input.is_none() && stdin_tty() {
                 return Err(Error::Code("--raw: pipe stdin or use --in FILE".into(), 2));
             }
-            if slip21.is_some() && birthday.is_none() {
-                return Err(Error::Code(
-                    "--slip21 requires --birthday WHEN (e.g. --birthday now or --birthday YYYY-MM)"
-                        .into(),
-                    2,
-                ));
+            if let Some(path) = &slip21 {
+                if path.poly_tail().is_some() {
+                    if birthday.is_some() || features.is_some() {
+                        return Err(Error::Code(
+                            "--slip21 '.../poly/<birthday>/<features>' path already has birthday/features; omit the overrides"
+                                .into(),
+                            2,
+                        ));
+                    }
+                } else if birthday.is_none() {
+                    return Err(Error::Code(
+                        "--slip21 prefix requires --birthday WHEN (e.g. --birthday now or --birthday YYYY-MM), \
+                         or a full '.../poly/<birthday>/<features>' path"
+                            .into(),
+                        2,
+                    ));
+                }
             }
             // Validate explicit `--birthday` syntax before prompting.
             if let Some(s) = birthday.as_deref().filter(|&s| s != "now") {
                 parse_poly_birthday(s).map_err(Error::Msg)?;
             }
-            let derived_via_slip21 = slip21.is_some();
+            let mut derived_slip21_path: Option<String> = None;
+            let mut warn_future_bday = birthday.as_deref().is_some_and(|s| s != "now");
             let p = if let Some(path) = &slip21 {
-                let meta = polyseed_metadata(birthday.as_deref(), features)?;
-                let seed = read_slip21_input(input.as_deref(), raw, path)?;
-                let p = sidecar::slip21::derive_polyseed(&seed, path, meta.birthday, meta.features)
-                    .map_err(Error::Msg)?;
+                let full_path = if path.poly_tail().is_some() {
+                    warn_future_bday = true;
+                    path.clone()
+                } else {
+                    let meta = polyseed_metadata(birthday.as_deref(), features)?;
+                    path.with_poly_tail(meta.birthday, meta.features)
+                        .map_err(Error::Msg)?
+                };
+                let seed = read_slip21_input(input.as_deref(), raw, &full_path)?;
+                let p =
+                    sidecar::slip21::derive_polyseed(&seed, &full_path).map_err(Error::Msg)?;
                 drop(seed);
+                derived_slip21_path = Some(full_path.canonical());
                 p
             } else if dice {
                 let meta = polyseed_metadata(birthday.as_deref(), features)?;
@@ -1996,19 +2058,19 @@ fn polyseed_cmd(sc: PolyseedCmd) -> Result<i32, Error> {
             }
             drop(text);
             let check_suffix = check.map(|c| format!(", check {c}")).unwrap_or_default();
-            let action = if derived_via_slip21 {
-                "derived"
+            let head = if let Some(canon) = &derived_slip21_path {
+                format!("derived Polyseed at {canon}")
             } else if random || dice {
-                "generated"
+                "generated Polyseed".into()
             } else {
-                "encoded"
+                "encoded Polyseed".into()
             };
             eprintln!(
-                "{action} Polyseed, coin {}, language {}, birthday index:{bday} ({y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC), features {feat}, encrypted {encrypted_out}{check_suffix}",
+                "{head}, coin {}, language {}, birthday index:{bday} ({y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC), features {feat}, encrypted {encrypted_out}{check_suffix}",
                 coin.name(),
                 language.name,
             );
-            if birthday.as_deref().is_some_and(|s| s != "now") {
+            if warn_future_bday {
                 if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 {
                     let now_secs = now.as_secs();

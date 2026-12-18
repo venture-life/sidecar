@@ -42,6 +42,9 @@ pub enum Step {
 ///   re-roots a fresh SLIP-0021 master node from the preceding node's 32-byte
 ///   output key `I_R` (`node[32..64]`), matching
 ///   `derive(derive(S, "m/a"), "m/b") == derive(S, "m/a//m/b")`.
+/// - **Polyseed tail (`.../poly/<birthday>/<features>`):** any `"poly"` segment
+///   must be followed by exactly two canonical decimal child segments:
+///   `birthday` (`0..=1023`, no leading zeros) and `features` (`0..=7`).
 ///
 /// `/` separates segments; `\/` and `\\` represent a literal `/` and `\` inside
 /// a label. Empty segments (`//` not followed by `m/`) and ASCII control
@@ -50,6 +53,73 @@ pub enum Step {
 pub struct Path {
     master: bool,
     steps: Vec<Step>,
+}
+
+fn hint_poly_birthday(b: &str) -> Option<u16> {
+    if b == "now" {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        return crate::polyseed::birthday_from_time(secs).ok();
+    }
+    if let Some(i) = b.strip_prefix("index:") {
+        return crate::keys::decimal(i.as_bytes())
+            .filter(|&n| n <= 1023)
+            .map(|n| n as u16);
+    }
+    let mut p = b.split('-');
+    match (p.next(), p.next(), p.next(), p.next()) {
+        (Some(y), Some(m), None, None) => {
+            crate::polyseed::birthday_from_month(y.parse().ok()?, m.parse().ok()?).ok()
+        }
+        (Some(y), Some(m), Some(d), None) => crate::polyseed::birthday_from_date(
+            y.parse().ok()?,
+            m.parse().ok()?,
+            d.parse().ok()?,
+        )
+        .ok(),
+        _ => None,
+    }
+}
+
+fn validate_poly_tail(steps: &[Step]) -> Result<(), String> {
+    let Some(pos) = steps
+        .iter()
+        .position(|st| matches!(st, Step::Child(l) if l == "poly"))
+    else {
+        return Ok(());
+    };
+    let rest = &steps[pos + 1..];
+    let [Step::Child(b_str), Step::Child(f_str)] = rest else {
+        return Err(
+            "SLIP-0021 'poly' segment is reserved for the '.../poly/<birthday 0..1023>/<features 0..7>' tail \
+             (e.g. m/0/poly/61/0)"
+                .into(),
+        );
+    };
+    let Some(bday) = crate::keys::decimal(b_str.as_bytes()).filter(|&n| n <= 1023) else {
+        if let Some(idx) = hint_poly_birthday(b_str) {
+            return Err(format!(
+                "SLIP-0021 'poly' tail birthday must be canonical step index 0..1023 (for '{b_str}', use '{idx}', \
+                 or pass the prefix to `sidecar polyseed encode --slip21 <PREFIX> --birthday {b_str}`)"
+            ));
+        }
+        return Err(
+            "SLIP-0021 'poly' tail birthday must be canonical step index 0..1023 (no leading zeros)"
+                .into(),
+        );
+    };
+    let _ = bday;
+    if crate::keys::decimal(f_str.as_bytes())
+        .filter(|&f| f <= 7)
+        .is_none()
+    {
+        return Err(
+            "SLIP-0021 'poly' tail features must be canonical 0..7 (no leading zeros)".into(),
+        );
+    }
+    Ok(())
 }
 
 impl Path {
@@ -121,6 +191,7 @@ impl Path {
             return Err("SLIP-0021 path must not contain empty label segments".into());
         }
         steps.push(Step::Child(cur));
+        validate_poly_tail(&steps)?;
         Ok(Path { master, steps })
     }
 
@@ -130,6 +201,45 @@ impl Path {
 
     pub fn steps(&self) -> &[Step] {
         &self.steps
+    }
+
+    /// If `self` ends with the canonical `.../poly/<birthday>/<features>` tail,
+    /// returns `(birthday, features)`.
+    pub fn poly_tail(&self) -> Option<(u16, u8)> {
+        let n = self.steps.len();
+        if n < 3 {
+            return None;
+        }
+        match &self.steps[n - 3..] {
+            [Step::Child(tag), Step::Child(b), Step::Child(f)] if tag == "poly" => {
+                let bday = crate::keys::decimal(b.as_bytes())? as u16;
+                let feat = crate::keys::decimal(f.as_bytes())? as u8;
+                Some((bday, feat))
+            }
+            _ => None,
+        }
+    }
+
+    /// Append `/poly/<birthday>/<features>` to a non-`poly` prefix path.
+    pub fn with_poly_tail(&self, birthday: u16, features: u8) -> Result<Path, String> {
+        if self.poly_tail().is_some() {
+            return Err("SLIP-0021 path already ends with a 'poly/<birthday>/<features>' tail".into());
+        }
+        if birthday > 1023 {
+            return Err("Polyseed birthday index must be 0..=1023".into());
+        }
+        if features > 7 {
+            return Err("Polyseed features must be 0..=7".into());
+        }
+        let mut steps = Vec::with_capacity(self.steps.len() + 3);
+        steps.extend_from_slice(&self.steps);
+        steps.push(Step::Child("poly".into()));
+        steps.push(Step::Child(birthday.to_string()));
+        steps.push(Step::Child(features.to_string()));
+        Ok(Path {
+            master: self.master,
+            steps,
+        })
     }
 
     /// Canonical path string (`m/...` for master paths, `./...` for relative
@@ -286,16 +396,18 @@ pub fn derive_chain(input: &[u8], path: &Path) -> Result<Box<Zeroizing<[u8; KEY_
     })
 }
 
-/// Derive a Polyseed record at `path` from `input` (master seed for `m/...` or
-/// 32-byte delegated chaining key for a relative path): takes the first 19
-/// bytes of the 32-byte SLIP-0021 output key at `path` and clears the top two
-/// bits of byte 18 (`secret[18] &= 0x3f`) to form a canonical 150-bit secret.
-pub fn derive_polyseed(
-    input: &[u8],
-    path: &Path,
-    birthday: u16,
-    features: u8,
-) -> Result<crate::polyseed::Polyseed, String> {
+/// Derive a Polyseed record at a `.../poly/<birthday>/<features>` `path` from
+/// `input` (master seed for `m/...` or 32-byte delegated chaining key for
+/// `./...`): takes the first 19 bytes of the 32-byte SLIP-0021 output key `I_R`
+/// at `path` and clears the top two bits of byte 18 (`secret[18] &= 0x3f`) to
+/// form a canonical 150-bit secret.
+pub fn derive_polyseed(input: &[u8], path: &Path) -> Result<crate::polyseed::Polyseed, String> {
+    let Some((birthday, features)) = path.poly_tail() else {
+        return Err(
+            "SLIP-0021 Polyseed derivation requires a '.../poly/<birthday>/<features>' path"
+                .into(),
+        );
+    };
     crate::scrubbed(|| {
         let node = derive_node_raw(input, path)?;
         let mut raw = Box::new(Zeroizing::new([0u8; crate::polyseed::SECRET_LEN]));
@@ -472,6 +584,26 @@ mod tests {
             rel_dot.steps(),
             &[Step::Child(".".into()), Step::Child("laptop".into())]
         );
+        assert_eq!(rel_dot.poly_tail(), None);
+
+        // Canonical `.../poly/<birthday>/<features>` tail:
+        let poly_root = Path::parse("m/poly/0/0").unwrap();
+        assert_eq!(poly_root.poly_tail(), Some((0, 0)));
+        let poly_pref = Path::parse("m/0/poly/1023/7").unwrap();
+        assert_eq!(poly_pref.poly_tail(), Some((1023, 7)));
+        let poly_rel = Path::parse("./wallet0/poly/51/3").unwrap();
+        assert_eq!(poly_rel.poly_tail(), Some((51, 3)));
+        let poly_reseed = Path::parse("m/ssh//m/0/poly/61/0").unwrap();
+        assert_eq!(poly_reseed.poly_tail(), Some((61, 0)));
+        assert_eq!(
+            Path::parse("m/0").unwrap().with_poly_tail(51, 3).unwrap(),
+            Path::parse("m/0/poly/51/3").unwrap()
+        );
+        assert!(poly_pref.with_poly_tail(51, 0).is_err());
+
+        // Helpful computed index hint when a human date is passed inside a `poly` path:
+        let hint_err = Path::parse("m/0/poly/2026-12/0").unwrap_err();
+        assert!(hint_err.contains("use '61'"), "{hint_err}");
 
         for bad in [
             "",
@@ -511,6 +643,18 @@ mod tests {
             "m/a\nb",
             "m/a\0b",
             "m/a\x7fb",
+            "m/poly",
+            "m/poly/61",
+            "m/poly/61/0/extra",
+            "m/0/poly/61/0/extra",
+            "m/poly/61//m/0",
+            "m/0/poly/061/0",
+            "m/0/poly/1024/0",
+            "m/0/poly/61/8",
+            "m/0/poly/61/00",
+            "m/0/poly/2026-12/0",
+            "m/0/poly/now/0",
+            "m/poly/0/0/poly/0/0",
         ] {
             assert!(Path::parse(bad).is_err(), "expected error for {bad:?}");
         }

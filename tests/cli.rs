@@ -1311,13 +1311,23 @@ fn slip21_sidecar_and_polyseed_derivation() {
     for bad_path in [
         "", "m", ".", "m/", "./", "laptop", "0/1", "/m/0", "//m/0", "/0", "m//0", "m//m", "m//m/",
         "m//m/0", ".//0", ".//m/0", "m/0//1", "m/0//m", "m/0//m/", "m/0//m//1", "m/0//m//m/1",
-        "m/0///m/1", "m/0//ma/1", "m/0/", "./0/", r"m/a\nb", r"m/a\", r"m/0/\m/1",
+        "m/0///m/1", "m/0//ma/1", "m/0/", "./0/", r"m/a\nb", r"m/a\", r"m/0/\m/1", "m/poly",
+        "m/poly/61", "m/0/poly/61/0/extra", "m/0/poly/1024/0", "m/0/poly/61/8", "m/0/poly/061/0",
+        "m/0/poly/2026-12/0",
     ] {
         assert_eq!(
             code(&run(&["slip21", "--path", bad_path], "")),
             2,
             "{bad_path}"
         );
+    }
+    for bad_poly_flag in [
+        &["slip21", "--path", "m/0/poly/51/0", "--delegate"][..],
+        &["slip21", "--path", "m/0/poly/51/0", "--bytes", "19"][..],
+        &["slip21", "--path", "m/0/poly/51/0", "--b64"][..],
+        &["slip21", "--path", "m/0/poly/51/0", "--binary", "-o", &t.p("x.bin")][..],
+    ] {
+        assert_eq!(code(&run(bad_poly_flag, "")), 2, "{bad_poly_flag:?}");
     }
     assert_eq!(
         code(&run(
@@ -1484,10 +1494,39 @@ fn slip21_sidecar_and_polyseed_derivation() {
     let recovered = run(&["slip39", "combine"], &two_shares);
     assert_eq!(code(&recovered), 0, "{}", stderr(&recovered));
 
-    // `--slip21` requires explicit `--birthday`, conflicts with `--random`/`--dice`, and emits no warning:
+    // `--slip21` prefix requires `--birthday`, full `.../poly/<B>/<F>` path forbids overrides,
+    // and `--slip21` conflicts with `--random`/`--dice`:
     assert_eq!(
         code(&run(
             &["polyseed", "encode", "--slip21", "m/polyseed/0"],
+            &String::from_utf8_lossy(&recovered.stdout),
+        )),
+        2
+    );
+    assert_eq!(
+        code(&run(
+            &[
+                "polyseed",
+                "encode",
+                "--slip21",
+                "m/polyseed/0/poly/51/0",
+                "--birthday",
+                "2026-02",
+            ],
+            &String::from_utf8_lossy(&recovered.stdout),
+        )),
+        2
+    );
+    assert_eq!(
+        code(&run(
+            &[
+                "polyseed",
+                "encode",
+                "--slip21",
+                "m/polyseed/0/poly/51/0",
+                "--features",
+                "0",
+            ],
             &String::from_utf8_lossy(&recovered.stdout),
         )),
         2
@@ -1523,20 +1562,25 @@ fn slip21_sidecar_and_polyseed_derivation() {
         2
     );
 
-    // Pick a path whose byte 18 has nonzero top two bits (`full_p0[18]` or search one) to prove
-    // `--slip21` canonicalizes cleanly without printing the bare-secret warning:
+    // Pick a prefix whose expanded `<PREFIX>/poly/51/3` node has nonzero top two bits on byte 18
+    // to prove `--slip21` canonicalizes cleanly without printing the bare-secret warning, and
+    // verify all 3 equivalent derivations match:
+    //   1. `polyseed encode --slip21 <PREFIX> --birthday 2026-02 --features 3`
+    //   2. `polyseed encode --slip21 <PREFIX>/poly/51/3` (no `--birthday` / `--features`!)
+    //   3. `slip21 --path <PREFIX>/poly/51/3 | polyseed encode`
     let mut noncanon_path = None;
     for i in 0..32 {
-        let p_str = format!("m/polyseed/{i}");
-        let k =
-            sidecar::slip21::derive(&seed_bytes, &sidecar::slip21::Path::parse(&p_str).unwrap())
-                .unwrap();
+        let pref = format!("m/polyseed/{i}");
+        let full = format!("{pref}/poly/51/3");
+        let k = sidecar::slip21::derive(&seed_bytes, &sidecar::slip21::Path::parse(&full).unwrap())
+            .unwrap();
         if k[18] & 0xc0 != 0 {
-            noncanon_path = Some((p_str, k));
+            noncanon_path = Some((pref, full, k));
             break;
         }
     }
-    let (chosen_path, chosen_key) = noncanon_path.expect("found path with top bits set");
+    let (chosen_path, chosen_full_path, chosen_key) =
+        noncanon_path.expect("found path with top bits set");
     let poly_from_s21 = run(
         &[
             "polyseed",
@@ -1562,12 +1606,44 @@ fn slip21_sidecar_and_polyseed_derivation() {
     let want_poly_chk = sidecar::keys::check_bytes(&want_secret);
     assert!(
         stderr(&poly_from_s21).contains(&format!(
-            "derived Polyseed, coin monero, language English, birthday index:51 (2026-01-31 18:44 UTC), features 3, encrypted false, check {want_poly_chk}"
+            "derived Polyseed at {chosen_full_path}, coin monero, language English, birthday index:51 (2026-01-31 18:44 UTC), features 3, encrypted false, check {want_poly_chk}"
         )),
         "{}",
         stderr(&poly_from_s21)
     );
-    // Past birthday (`2021-11`) emits no future-birthday warning, whereas a far-future month (`2107-02`) warns:
+    let poly_from_full = run(
+        &["polyseed", "encode", "--slip21", &chosen_full_path],
+        &String::from_utf8_lossy(&recovered.stdout),
+    );
+    assert_eq!(code(&poly_from_full), 0, "{}", stderr(&poly_from_full));
+    assert_eq!(poly_from_full.stdout, poly_from_s21.stdout);
+
+    let s21_typed_poly = run(
+        &["slip21", "--path", &chosen_full_path],
+        &String::from_utf8_lossy(&recovered.stdout),
+    );
+    assert_eq!(code(&s21_typed_poly), 0, "{}", stderr(&s21_typed_poly));
+    assert!(
+        s21_typed_poly.stdout.starts_with(b"poly:51:3:"),
+        "{:?}",
+        String::from_utf8_lossy(&s21_typed_poly.stdout)
+    );
+    assert!(
+        stderr(&s21_typed_poly).contains(&format!(
+            "derived Polyseed record via SLIP-0021 at {chosen_full_path}, birthday index:51 (2026-01-31 18:44 UTC), features 3, check {want_poly_chk}"
+        )),
+        "{}",
+        stderr(&s21_typed_poly)
+    );
+    let poly_from_pipe = run(
+        &["polyseed", "encode"],
+        &String::from_utf8_lossy(&s21_typed_poly.stdout),
+    );
+    assert_eq!(code(&poly_from_pipe), 0, "{}", stderr(&poly_from_pipe));
+    assert_eq!(poly_from_pipe.stdout, poly_from_s21.stdout);
+
+    // Past birthday (`2021-11`) emits no future-birthday warning, whereas a far-future month (`2107-02`) warns
+    // (both via `--slip21 <PREFIX> --birthday 2107-02` and via full `--slip21 <PREFIX>/poly/1023/0`):
     let past_s21 = run(
         &[
             "polyseed",
@@ -1603,6 +1679,24 @@ fn slip21_sidecar_and_polyseed_derivation() {
         ),
         "{}",
         stderr(&future_s21)
+    );
+    let future_full_s21 = run(
+        &[
+            "polyseed",
+            "encode",
+            "--slip21",
+            &format!("{chosen_path}/poly/1023/0"),
+        ],
+        &String::from_utf8_lossy(&recovered.stdout),
+    );
+    assert_eq!(code(&future_full_s21), 0, "{}", stderr(&future_full_s21));
+    assert_eq!(future_full_s21.stdout, future_s21.stdout);
+    assert!(
+        stderr(&future_full_s21).ends_with(
+            "warning: birthday index:1023 starts at 2107-02-01 10:09 UTC (in the future); do not fund this wallet before then, or use --birthday now\n"
+        ),
+        "{}",
+        stderr(&future_full_s21)
     );
     let dec = run(
         &[
