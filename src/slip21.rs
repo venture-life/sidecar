@@ -19,6 +19,17 @@ pub const MIN_DERIVED_BYTES: usize = 16;
 
 const MASTER_HMAC_KEY: &[u8] = b"Symmetric key seed";
 
+/// Single step in a [`Path`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Standard SLIP-0021 child step (`HMAC-SHA512(Key = I_L, Data = 0x00 || label)`).
+    Child(String),
+    /// Re-root a fresh SLIP-0021 master tree from the current node's 32-byte
+    /// output key `I_R` (`HMAC-SHA512(Key = "Symmetric key seed", Data = I_R)`),
+    /// written `//m/` between non-empty segments (e.g. `m/ssh//m/laptop`).
+    Reseed,
+}
+
 /// Validated SLIP-0021 derivation path.
 ///
 /// - **Master path (`m/label1/label2/...`, `is_master() == true`):** starts from
@@ -27,14 +38,18 @@ const MASTER_HMAC_KEY: &[u8] = b"Symmetric key seed";
 /// - **Relative path (`./label1/label2/...`, `is_master() == false`):** starts
 ///   directly from a 32-byte SLIP-0021 chaining key `I_L` produced by
 ///   `--delegate`, so `derive(derive_chain(S, "m/a"), "./b") == derive(S, "m/a/b")`.
+/// - **Nested master re-root (`...//m/...`):** `//m/` between non-empty segments
+///   re-roots a fresh SLIP-0021 master node from the preceding node's 32-byte
+///   output key `I_R` (`node[32..64]`), matching
+///   `derive(derive(S, "m/a"), "m/b") == derive(S, "m/a//m/b")`.
 ///
 /// `/` separates segments; `\/` and `\\` represent a literal `/` and `\` inside
-/// a label. Empty segments and ASCII control characters (`0x00..=0x1f`, `0x7f`)
-/// are rejected.
+/// a label. Empty segments (`//` not followed by `m/`) and ASCII control
+/// characters (`0x00..=0x1f`, `0x7f`) are rejected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Path {
     master: bool,
-    labels: Vec<String>,
+    steps: Vec<Step>,
 }
 
 impl Path {
@@ -58,9 +73,9 @@ impl Path {
         if rest.chars().any(|c| c.is_ascii_control()) {
             return Err("SLIP-0021 path must not contain ASCII control characters".into());
         }
-        let mut labels = Vec::new();
+        let mut steps = Vec::new();
         let mut cur = String::new();
-        let mut chars = rest.chars();
+        let mut chars = rest.chars().peekable();
         while let Some(c) = chars.next() {
             match c {
                 '\\' => match chars.next() {
@@ -76,9 +91,28 @@ impl Path {
                 },
                 '/' => {
                     if cur.is_empty() {
-                        return Err("SLIP-0021 path must not contain empty label segments".into());
+                        return Err(
+                            "SLIP-0021 path must not contain empty label segments (use '//m/' to re-root from I_R)"
+                                .into(),
+                        );
                     }
-                    labels.push(std::mem::take(&mut cur));
+                    steps.push(Step::Child(std::mem::take(&mut cur)));
+                    if chars.peek() == Some(&'/') {
+                        chars.next();
+                        if chars.next() != Some('m') || chars.next() != Some('/') {
+                            return Err(
+                                "SLIP-0021 path must not contain empty label segments (only '//m/<label>' is valid for nested master re-rooting)"
+                                    .into(),
+                            );
+                        }
+                        if matches!(chars.peek(), Some('/') | None) {
+                            return Err(
+                                "SLIP-0021 '//m/' reseed marker must be followed by a non-empty child label (e.g. 'm/a//m/b')"
+                                    .into(),
+                            );
+                        }
+                        steps.push(Step::Reseed);
+                    }
                 }
                 _ => cur.push(c),
             }
@@ -86,29 +120,35 @@ impl Path {
         if cur.is_empty() {
             return Err("SLIP-0021 path must not contain empty label segments".into());
         }
-        labels.push(cur);
-        Ok(Path { master, labels })
+        steps.push(Step::Child(cur));
+        Ok(Path { master, steps })
     }
 
     pub fn is_master(&self) -> bool {
         self.master
     }
 
-    pub fn labels(&self) -> &[String] {
-        &self.labels
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
     }
 
     /// Canonical path string (`m/...` for master paths, `./...` for relative
-    /// chaining-key paths, with `/` and `\` escaped inside labels).
+    /// chaining-key paths, `//m/` for nested `I_R` master re-roots, and `/` / `\`
+    /// escaped inside labels).
     pub fn canonical(&self) -> String {
         let mut out = String::from(if self.master { "m" } else { "." });
-        for l in &self.labels {
+        for step in &self.steps {
             out.push('/');
-            for c in l.chars() {
-                if matches!(c, '/' | '\\') {
-                    out.push('\\');
+            match step {
+                Step::Child(l) => {
+                    for c in l.chars() {
+                        if matches!(c, '/' | '\\') {
+                            out.push('\\');
+                        }
+                        out.push(c);
+                    }
                 }
-                out.push(c);
+                Step::Reseed => out.push_str("/m"),
             }
         }
         out
@@ -168,6 +208,21 @@ pub fn step_child(node: &mut [u8; 64], label: &str) {
     crate::scrubbed(|| step_child_raw(node, label));
 }
 
+/// Re-root a 64-byte SLIP-0021 node `(I_L || I_R)` in place from its 32-byte
+/// output key `I_R` (`HMAC-SHA512("Symmetric key seed", node[32..64])`).
+fn step_reseed_raw(node: &mut [u8; 64]) -> Result<(), String> {
+    if crate::polyseed::Polyseed::is_valid_storage(&node[32..64]) {
+        return Err(
+            "intermediate 32-byte SLIP-0021 output key collided with a Polyseed storage header"
+                .into(),
+        );
+    }
+    let mut next = Zeroizing::new([0u8; 64]);
+    hmac_sha512_into(MASTER_HMAC_KEY, None, &node[32..64], &mut next);
+    *node = *next;
+    Ok(())
+}
+
 /// Walk `path` without an outer stack scrub.
 fn derive_node_raw(input: &[u8], path: &Path) -> Result<Box<Zeroizing<[u8; 64]>>, String> {
     let mut node = if path.is_master() {
@@ -190,8 +245,11 @@ fn derive_node_raw(input: &[u8], path: &Path) -> Result<Box<Zeroizing<[u8; 64]>>
         node[..KEY_LEN].copy_from_slice(input);
         node
     };
-    for label in path.labels() {
-        step_child_raw(&mut node, label);
+    for step in path.steps() {
+        match step {
+            Step::Child(label) => step_child_raw(&mut node, label),
+            Step::Reseed => step_reseed_raw(&mut node)?,
+        }
     }
     Ok(node)
 }
@@ -308,23 +366,112 @@ mod tests {
     fn path_parsing_and_escaping() {
         let p = Path::parse(r"m/a\/b/c\\d/ trailing space ").unwrap();
         assert!(p.is_master());
-        assert_eq!(p.labels(), &["a/b", r"c\d", " trailing space "]);
+        assert_eq!(
+            p.steps(),
+            &[
+                Step::Child("a/b".into()),
+                Step::Child(r"c\d".into()),
+                Step::Child(" trailing space ".into()),
+            ]
+        );
         assert_eq!(p.canonical(), r"m/a\/b/c\\d/ trailing space ");
 
         let rel = Path::parse(r"./ssh/a\/b/laptop").unwrap();
         assert!(!rel.is_master());
-        assert_eq!(rel.labels(), &["ssh", "a/b", "laptop"]);
+        assert_eq!(
+            rel.steps(),
+            &[
+                Step::Child("ssh".into()),
+                Step::Child("a/b".into()),
+                Step::Child("laptop".into()),
+            ]
+        );
         assert_eq!(rel.canonical(), r"./ssh/a\/b/laptop");
 
         let rel_m = Path::parse("./m/laptop").unwrap();
         assert!(!rel_m.is_master());
-        assert_eq!(rel_m.labels(), &["m", "laptop"]);
+        assert_eq!(
+            rel_m.steps(),
+            &[Step::Child("m".into()), Step::Child("laptop".into())]
+        );
         assert_eq!(rel_m.canonical(), "./m/laptop");
         assert_eq!(Path::parse(&rel_m.canonical()).unwrap(), rel_m);
 
+        let lit_backslash_m = Path::parse(r"m/ssh/\\m/laptop").unwrap();
+        assert_eq!(
+            lit_backslash_m.steps(),
+            &[
+                Step::Child("ssh".into()),
+                Step::Child(r"\m".into()),
+                Step::Child("laptop".into()),
+            ]
+        );
+        assert_eq!(lit_backslash_m.canonical(), r"m/ssh/\\m/laptop");
+        assert_eq!(
+            Path::parse(&lit_backslash_m.canonical()).unwrap(),
+            lit_backslash_m
+        );
+
+        let lit_slash_m = Path::parse(r"m/ssh/\/m/laptop").unwrap();
+        assert_eq!(
+            lit_slash_m.steps(),
+            &[
+                Step::Child("ssh".into()),
+                Step::Child("/m".into()),
+                Step::Child("laptop".into()),
+            ]
+        );
+        assert_eq!(lit_slash_m.canonical(), r"m/ssh/\/m/laptop");
+        assert_eq!(Path::parse(&lit_slash_m.canonical()).unwrap(), lit_slash_m);
+
+        let reseed = Path::parse("m/ssh//m/ops/laptop//m/sub").unwrap();
+        assert!(reseed.is_master());
+        assert_eq!(
+            reseed.steps(),
+            &[
+                Step::Child("ssh".into()),
+                Step::Reseed,
+                Step::Child("ops".into()),
+                Step::Child("laptop".into()),
+                Step::Reseed,
+                Step::Child("sub".into()),
+            ]
+        );
+        assert_eq!(reseed.canonical(), "m/ssh//m/ops/laptop//m/sub");
+        assert_eq!(Path::parse(&reseed.canonical()).unwrap(), reseed);
+
+        let rel_reseed = Path::parse("./ssh//m/laptop").unwrap();
+        assert!(!rel_reseed.is_master());
+        assert_eq!(
+            rel_reseed.steps(),
+            &[
+                Step::Child("ssh".into()),
+                Step::Reseed,
+                Step::Child("laptop".into()),
+            ]
+        );
+        assert_eq!(rel_reseed.canonical(), "./ssh//m/laptop");
+        assert_eq!(Path::parse(&rel_reseed.canonical()).unwrap(), rel_reseed);
+
+        // Escaped `\/` directly adjacent to `//m/` stays unambiguous:
+        let esc_reseed = Path::parse(r"m/a\/b//m/\/m/c").unwrap();
+        assert_eq!(
+            esc_reseed.steps(),
+            &[
+                Step::Child("a/b".into()),
+                Step::Reseed,
+                Step::Child("/m".into()),
+                Step::Child("c".into()),
+            ]
+        );
+        assert_eq!(Path::parse(&esc_reseed.canonical()).unwrap(), esc_reseed);
+
         let rel_dot = Path::parse("././laptop").unwrap();
         assert!(!rel_dot.is_master());
-        assert_eq!(rel_dot.labels(), &[".", "laptop"]);
+        assert_eq!(
+            rel_dot.steps(),
+            &[Step::Child(".".into()), Step::Child("laptop".into())]
+        );
 
         for bad in [
             "",
@@ -335,15 +482,30 @@ mod tests {
             "laptop",
             "polyseed/0",
             "/m/a",
+            "//m/a",
             "/laptop",
             "m//a",
+            "m//m",
+            "m//m/",
+            "m//m/a",
             ".//a",
+            ".//m/a",
             "m/a//b",
             "./a//b",
+            "m/a//m",
+            "m/a//m/",
+            "./a//m",
+            "./a//m/",
+            "m/a//m//b",
+            "m/a//m//m/b",
+            "m/a///m/b",
+            "m/a//ma/b",
+            r"m/a//m\/b",
             "m/a/",
             "./a/",
             r"m/a\",
             r"./a\",
+            r"m/a/\m/b",
             r"./\m",
             r"m/a\nb",
             "m/a\nb",
@@ -352,6 +514,42 @@ mod tests {
         ] {
             assert!(Path::parse(bad).is_err(), "expected error for {bad:?}");
         }
+    }
+
+    #[test]
+    fn reseed_matches_nested_master_derivation() {
+        let seed = unhex("98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4");
+        let ssh_ir = derive(&seed, &Path::parse("m/ssh").unwrap()).unwrap();
+        assert_eq!(
+            hex(&ssh_ir[..]),
+            "137b3ad618030df8ec0d3dba881ab40179da8d681ee0ca3484bffd6776576dc9"
+        );
+        let piped = derive(&ssh_ir[..], &Path::parse("m/ops/laptop").unwrap()).unwrap();
+        assert_eq!(
+            hex(&piped[..]),
+            "c1c3921c1ad7b1f2c5f0694464681f5b5e4201b23536668c2c720b516f8133f9"
+        );
+        let inline = derive(&seed, &Path::parse("m/ssh//m/ops/laptop").unwrap()).unwrap();
+        assert_eq!(&inline[..], &piped[..]);
+
+        // Distinct from standard child steps `m/ssh/m/ops/laptop` and `m/ssh/\/m/ops/laptop`:
+        let child_m = derive(&seed, &Path::parse("m/ssh/m/ops/laptop").unwrap()).unwrap();
+        let child_lit = derive(&seed, &Path::parse(r"m/ssh/\/m/ops/laptop").unwrap()).unwrap();
+        assert_ne!(&inline[..], &child_m[..]);
+        assert_ne!(&inline[..], &child_lit[..]);
+
+        // Multi-hop reseed (`m/ssh//m/ops/laptop//m/sub`) and `--delegate` after `//m/`:
+        let want_chain = derive_chain(&piped[..], &Path::parse("m/sub").unwrap()).unwrap();
+        let got_chain =
+            derive_chain(&seed, &Path::parse("m/ssh//m/ops/laptop//m/sub").unwrap()).unwrap();
+        assert_eq!(&got_chain[..], &want_chain[..]);
+
+        // Relative path followed by `//m/` (`./ssh//m/ops/laptop` from `m/team`'s `I_L`):
+        let team_il = derive_chain(&seed, &Path::parse("m/team").unwrap()).unwrap();
+        let rel_inline = derive(&team_il[..], &Path::parse("./ssh//m/ops/laptop").unwrap()).unwrap();
+        let full_inline =
+            derive(&seed, &Path::parse("m/team/ssh//m/ops/laptop").unwrap()).unwrap();
+        assert_eq!(&rel_inline[..], &full_inline[..]);
     }
 
     #[test]

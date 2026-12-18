@@ -1309,8 +1309,9 @@ fn slip21_sidecar_and_polyseed_derivation() {
 
     // Invalid paths, lengths, and flags fail cleanly:
     for bad_path in [
-        "", "m", ".", "m/", "./", "laptop", "0/1", "/m/0", "/0", "m//0", ".//0", "m/0/", "./0/",
-        r"m/a\nb", r"m/a\",
+        "", "m", ".", "m/", "./", "laptop", "0/1", "/m/0", "//m/0", "/0", "m//0", "m//m", "m//m/",
+        "m//m/0", ".//0", ".//m/0", "m/0//1", "m/0//m", "m/0//m/", "m/0//m//1", "m/0//m//m/1",
+        "m/0///m/1", "m/0//ma/1", "m/0/", "./0/", r"m/a\nb", r"m/a\", r"m/0/\m/1",
     ] {
         assert_eq!(
             code(&run(&["slip21", "--path", bad_path], "")),
@@ -1416,6 +1417,57 @@ fn slip21_sidecar_and_polyseed_derivation() {
     );
     assert_eq!(code(&delegated_poly), 0, "{}", stderr(&delegated_poly));
     assert_eq!(delegated_poly.stdout, direct_poly.stdout);
+
+    // Nested master re-root (`//m/`): `m/ssh//m/ops/laptop` equals `m/ssh` (I_R) -> `m/ops/laptop`,
+    // and works for `polyseed encode --slip21` as well:
+    let ssh_leaf = run(&["slip21", "--path", "m/ssh"], &format!("{toy_seed}\n"));
+    assert_eq!(code(&ssh_leaf), 0, "{}", stderr(&ssh_leaf));
+    let piped_reseed = run(
+        &["slip21", "--path", "m/ops/laptop"],
+        &String::from_utf8_lossy(&ssh_leaf.stdout),
+    );
+    assert_eq!(code(&piped_reseed), 0, "{}", stderr(&piped_reseed));
+    let inline_reseed = run(
+        &["slip21", "--path", "m/ssh//m/ops/laptop"],
+        &format!("{toy_seed}\n"),
+    );
+    assert_eq!(code(&inline_reseed), 0, "{}", stderr(&inline_reseed));
+    assert_eq!(inline_reseed.stdout, piped_reseed.stdout);
+    assert!(
+        stderr(&inline_reseed).contains("at m/ssh//m/ops/laptop"),
+        "{}",
+        stderr(&inline_reseed)
+    );
+    let piped_reseed_poly = run(
+        &[
+            "polyseed",
+            "encode",
+            "--slip21",
+            "m/ops/wallet0",
+            "--birthday",
+            "2026-02",
+        ],
+        &String::from_utf8_lossy(&ssh_leaf.stdout),
+    );
+    assert_eq!(code(&piped_reseed_poly), 0, "{}", stderr(&piped_reseed_poly));
+    let inline_reseed_poly = run(
+        &[
+            "polyseed",
+            "encode",
+            "--slip21",
+            "m/ssh//m/ops/wallet0",
+            "--birthday",
+            "2026-02",
+        ],
+        &format!("{toy_seed}\n"),
+    );
+    assert_eq!(
+        code(&inline_reseed_poly),
+        0,
+        "{}",
+        stderr(&inline_reseed_poly)
+    );
+    assert_eq!(inline_reseed_poly.stdout, piped_reseed_poly.stdout);
 
     // End-to-end SLIP-39 -> `polyseed encode --slip21` -> `polyseed decode`:
     let s39 = run(

@@ -64,13 +64,16 @@ sidecar slip39 combine < ssh_team.shares | sidecar polyseed encode --slip21 ./wa
 
 *(By contrast, omitting `--delegate` exports `m/ssh`'s leaf output key `I_R`, which reveals neither `I_L(m/ssh)` nor any sibling or parent key.)*
 
-> **Note — nested master paths (`m/...`) on a delegated or child key:** If a downstream holder runs a *master* path (`--path m/laptop`) instead of a relative path (`--path ./laptop`), SLIP-0021 treats their 32-byte key as a fresh root seed (`HMAC-SHA512("Symmetric key seed", key)`). That key is still deterministic and recoverable from the root seed by piping the two stages explicitly:
+> **Note — nested master paths (`m/...`) on an exported or delegated key:** If a 32-byte output key `I_R` (exported without `--delegate`, e.g. as a child wallet's master secret) is used as a fresh SLIP-0021 root seed (`HMAC-SHA512("Symmetric key seed", I_R)`), `//m/` re-roots in a single command without shell escaping:
 > ```sh
-> # If the downstream key was exported WITH --delegate (chaining key I_L):
-> sidecar slip21 --path m/ssh --delegate | sidecar slip21 --path m/laptop
->
-> # If the downstream key was exported WITHOUT --delegate (output key I_R):
-> sidecar slip21 --path m/ssh | sidecar slip21 --path m/laptop
+> # Single-command nested master re-root from m/ssh's 32-byte output key I_R:
+> sidecar slip21 --path m/ssh//m/ops/laptop
+> # Equivalent two-stage pipeline:
+> sidecar slip21 --path m/ssh | sidecar slip21 --path m/ops/laptop
+> ```
+> If a downstream holder was instead given a `--delegate` chaining key `I_L` (or a `< 32`-byte `--bytes N` secret) and mistakenly ran `--path m/ops/laptop` instead of `--path ./ops/laptop`, recover by piping the two stages explicitly:
+> ```sh
+> sidecar slip21 --path m/ssh --delegate | sidecar slip21 --path m/ops/laptop
 > ```
 
 ### 3. Backing Up an Existing Polyseed Phrase into SLIP-39 Shares
@@ -147,7 +150,8 @@ sidecar polyseed decode --format address --index 0,1
 
 - **Master paths (`m/label1/label2/...`):** start with `m/` followed by at least one non-empty UTF-8 label (e.g. `m/polyseed/0`, `m/SLIP-0021/Master encryption key`) and require a `16..=128`-byte master seed.
 - **Relative paths (`./label1/label2/...`):** start with `./` followed by at least one non-empty UTF-8 label (e.g. `./laptop`, `./m/laptop`) and step directly from a 32-byte chaining key exported via `sidecar slip21 --delegate`. Bare paths without `m/` or `./` are rejected so omitting `m/` on a master seed is caught immediately.
-- `/` separates labels; empty segments (`m/`, `./`, `m//a`, `.//a`, `m/a/`, `./a/`) and ASCII control characters (`0x00..=0x1f`, `0x7f`) are rejected.
+- **Nested master re-root (`...//m/...`):** `//m/` between non-empty child segments (e.g. `m/ssh//m/ops/laptop`) re-initializes a fresh SLIP-0021 master node from the preceding node's 32-byte output key `I_R` (`HMAC-SHA512("Symmetric key seed", I_R)`), matching `sidecar slip21 --path m/ssh | sidecar slip21 --path m/ops/laptop`.
+- `/` separates labels; empty segments (`m/`, `./`, `m//a`, `.//a`, `m/a//b`, `m/a/`, `./a/`) and ASCII control characters (`0x00..=0x1f`, `0x7f`) are rejected.
 - Literal `/` and `\` inside a label are escaped as `\/` and `\\` (remember shell quoting when passing backslashes on the command line).
 - Leaf `poly` / `totp` typed keys and 32-byte `polyseed_store` records are refused as SLIP-0021 inputs.
 

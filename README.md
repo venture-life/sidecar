@@ -83,7 +83,7 @@ sidecar slip21 --path m/ssh --delegate | sidecar slip21 --path ./laptop
 sidecar slip21 --path m/vault/0 --bytes 19 --binary -o secret.bin
 ```
 
-Master seeds can be hex, base64/base64url, symmetric/seed typed keys (`blake2b`, `hmac`, `ed25519`), or `--raw` bytes. Leaf `poly`/`totp` typed keys and 32-byte `polyseed_store` blobs are refused as inputs. Literal `/` and `\` inside a label are escaped as `\/` and `\\`. See [USAGE.md](USAGE.md) for subtree delegation workflows and standalone Python recovery.
+Master seeds can be hex, base64/base64url, symmetric/seed typed keys (`blake2b`, `hmac`, `ed25519`), or `--raw` bytes. Leaf `poly`/`totp` typed keys and 32-byte `polyseed_store` blobs are refused as inputs. `//m/` (`m/a//m/b`) re-roots a fresh SLIP-0021 master tree from the preceding node's 32-byte output key `I_R`; literal `/` and `\` inside a label are escaped as `\/` and `\\`. See [USAGE.md](USAGE.md) for subtree delegation workflows and standalone Python recovery.
 
 ## Secret handling
 

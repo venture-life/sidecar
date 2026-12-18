@@ -42,6 +42,8 @@ enum Cmd {
     Master paths (`m/label1/...`) read a 16..=128 B master seed.\n\
     Relative paths (`./label1/...`) read a 32 B delegated chaining key\n\
     from `--delegate`, so `m/a` (--delegate) -> `./b` equals `m/a/b`.\n\
+    `//m/` (`m/a//m/b`) re-roots a fresh SLIP-0021 master tree from the\n\
+    preceding node's 32 B output key I_R.\n\
     32-byte Polyseed storage records and poly/totp typed keys are refused as inputs.\n\
     Escape literal '/' or '\\' inside a label as '\\/' and '\\\\'.\n\n\
     Examples:\n  \
@@ -1448,7 +1450,7 @@ fn slip39_cmd(sc: Slip39Cmd) -> Result<i32, Error> {
                 Some(p) => write_new_private(p, &formatted)?,
                 None => write_stdout_raw(&formatted).map_err(Error::Io)?,
             }
-            eprintln!("recovered {len} bytes ({} bits), check {check}", len * 8);
+            eprintln!("\nrecovered {len} bytes ({} bits), check {check}", len * 8);
             Ok(0)
         }
     }
