@@ -17,38 +17,6 @@ Two layouts cover almost every setup:
 
 ---
 
-## Polyseed Path Grammar & Typed `poly` Records
-
-In Polyseed, PBKDF2 key generation is domain-separated by the wallet's **birthday step** (`0..1023`), **feature bits** (`0..7`), and **coin**. A bare 19-byte secret without its birthday and features cannot reproduce the wallet.
-
-To keep SLIP-0021 Polyseed derivations self-contained in a single path string, `sidecar` reserves the `"poly"` path segment for the tail:
-
-```text
-<PREFIX>/poly/<birthday>/<features>
-# e.g. m/0/poly/53/0   (wallet 0, birthday index 53 = 2026-04, features 0)
-```
-
-At that node, `sidecar` takes the first 19 bytes of the 32-byte SLIP-0021 output key `I_R` and clears the top two bits of byte 18 (`secret[18] &= 0x3f`) to form a canonical 150-bit Polyseed secret:
-
-- **`sidecar slip21 --path m/0/poly/53/0`** outputs a self-describing typed record:
-  ```text
-  poly:53:0:<base64url_19B_secret>
-  ```
-  which pipes directly into `sidecar polyseed encode` (to get the 16-word phrase) or `sidecar slip39 split` (which packs it into Polyseed's 32-byte `polyseed_store` format).
-- **`sidecar polyseed encode --slip21 <PREFIX> --birthday <WHEN>`** computes the step index from `<WHEN>` (`now`, `YYYY-MM`, `YYYY-MM-DD`, or `index:N`), expands `<PREFIX>` to `<PREFIX>/poly/<birthday>/<features>`, and prints the full canonical path on `stderr` so you can record it. `<PREFIX>` may also be the bare root (`m` / `.`) or end in `//m` (e.g. `m/xmr/0//m`), expanding to `m/poly/<B>/<F>`, `./poly/<B>/<F>`, or `m/xmr/0//m/poly/<B>/<F>` respectively.
-- **`sidecar polyseed encode --slip21 <PREFIX>/poly/<B>/<F>`** recovers directly from the recorded path without needing `--birthday` or `--features`.
-
-### `--birthday` Formats & Step Boundaries
-
-Polyseed steps are `1/12` of an average Gregorian year (`2,629,746` s $\approx 30.44$ days from `2021-11-01 12:00 UTC`), not exact calendar months:
-
-- `YYYY-MM` (`2021-11`..`2107-02`) maps 1-to-1 to step indices `0..1023` via `(year - 2021) * 12 + (month - 11)`. Because step starts drift between the 30th/31st and the 3rd, `sidecar` prints `index:N / YYYY-MM (starts YYYY-MM-DD HH:MM UTC)` and warns if the chosen step has not started yet.
-- `YYYY-MM-DD` (`2021-11-01`..`2107-03-03`) is evaluated at `00:00 UTC` so a date never resolves to a step that starts later that day.
-- `now` selects the step active at the current system clock (use `now` or `YYYY-MM-DD` if funding a new wallet immediately on the 1st–3rd of a month).
-- `index:N` specifies `0..1023` directly.
-
----
-
 ## Common Workflows
 
 ### 1. Master Seed $\rightarrow$ Polyseed Wallets & Keys
@@ -162,6 +130,40 @@ sidecar polyseed decode --format address --index 0,1  # Monero subaddress (0,1 -
 - `/` separates segments; bare `m` / `.`, empty segments (`m//a`, `m/a//b`, `m/a/`), and ASCII control characters (`0x00..=0x1f`, `0x7f`) are rejected.
 - Literal `/` and `\` inside a label are escaped as `\/` and `\\` (quote backslashes in your shell).
 - Leaf `poly` / `totp` typed keys and 32-byte `polyseed_store` blobs are refused as SLIP-0021 inputs.
+
+---
+
+## Polyseed Path Grammar & Typed `poly` Records
+
+In Polyseed, PBKDF2 key generation is domain-separated by the wallet's **birthday step** (`0..1023`), **feature bits** (`0..7`), and **coin**. A bare 19-byte secret without its birthday and features cannot reproduce the wallet.
+
+To keep SLIP-0021 Polyseed derivations self-contained in a single path string, `sidecar` reserves the `"poly"` path segment for the tail:
+
+```text
+<PREFIX>/poly/<birthday>/<features>
+# e.g. m/0/poly/53/0   (wallet 0, birthday index 53 = 2026-04, features 0)
+```
+
+At that node, `sidecar` takes the first 19 bytes of the 32-byte SLIP-0021 output key `I_R` and clears the top two bits of byte 18 (`secret[18] &= 0x3f`) to form a canonical 150-bit Polyseed secret:
+
+- **`sidecar slip21 --path m/0/poly/53/0`** outputs a self-describing typed record:
+  ```text
+  poly:53:0:<base64url_19B_secret>
+  ```
+  which pipes directly into `sidecar polyseed encode` (to get the 16-word phrase) or `sidecar slip39 split` (which packs it into Polyseed's 32-byte `polyseed_store` format).
+- **`sidecar polyseed encode --slip21 <PREFIX> --birthday <WHEN>`** computes the step index from `<WHEN>` (`now`, `YYYY-MM`, `YYYY-MM-DD`, or `index:N`), expands `<PREFIX>` to `<PREFIX>/poly/<birthday>/<features>`, and prints the full canonical path on `stderr` so you can record it. `<PREFIX>` may also be the bare root (`m` / `.`) or end in `//m` (e.g. `m/xmr/0//m`), expanding to `m/poly/<B>/<F>`, `./poly/<B>/<F>`, or `m/xmr/0//m/poly/<B>/<F>` respectively.
+- **`sidecar polyseed encode --slip21 <PREFIX>/poly/<B>/<F>`** recovers directly from the recorded path without needing `--birthday` or `--features`.
+
+### `--birthday` Formats & Step Boundaries
+
+Polyseed steps are `1/12` of an average Gregorian year (`2,629,746` s $\approx 30.44$ days from `2021-11-01 12:00 UTC`), not exact calendar months:
+
+- `YYYY-MM` (`2021-11`..`2107-02`) maps 1-to-1 to step indices `0..1023` via `(year - 2021) * 12 + (month - 11)`. Because step starts drift between the 30th/31st and the 3rd, `sidecar` prints `index:N / YYYY-MM (starts YYYY-MM-DD HH:MM UTC)` and warns if the chosen step has not started yet.
+- `YYYY-MM-DD` (`2021-11-01`..`2107-03-03`) is evaluated at `00:00 UTC` so a date never resolves to a step that starts later that day.
+- `now` selects the step active at the current system clock (use `now` or `YYYY-MM-DD` if funding a new wallet immediately on the 1st–3rd of a month).
+- `index:N` specifies `0..1023` directly.
+
+---
 
 ## Check Values (`check XXXX`)
 
